@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use egui_winit_vulkano::egui::{self, Pos2, pos2};
 
-use super::land::{HEADROOM, Land, Spot};
+use super::land::{ACROSS, HEADROOM, Land, Spot};
 use crate::settings_from_args;
 
 /// How high the column under the mouse is lifted, in columns, and how far round it the hump
@@ -286,8 +286,9 @@ impl Touch {
                 Some(spot) if land.solid(k) => {
                     let (x, y) = middle_of(self.n, k);
                     let d2 = (x - spot.at.0).powi(2) + (y - spot.at.1).powi(2);
-                    // As wide on the screen however many columns the land has
-                    let spread = TINT_SPREAD * (self.n as f32 / 34.0).max(1.0);
+                    // As wide on the screen however many columns the land has, as the map's
+                    // columns are drawn smaller than the loading screen's
+                    let spread = TINT_SPREAD * (self.n as f32 / ACROSS as f32).max(1.0);
                     if d2 < 9.0 * spread * spread { (1.25 * (-d2 / (2.0 * spread * spread)).exp()).min(1.0) } else { 0.0 }
                 }
                 _ => 0.0,
@@ -386,7 +387,7 @@ mod tests {
     use super::*;
 
     /// Columns across each way of the loading screen's land
-    const N: usize = 34;
+    const N: usize = ACROSS;
 
     fn flat() -> Land {
         Land::flat_for_tests(6.0)

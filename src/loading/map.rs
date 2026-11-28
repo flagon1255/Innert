@@ -19,8 +19,8 @@ use crate::realms::{self, REALMS};
 use crate::save::RealmsSave;
 use crate::worldgen::{self, CampKind, RiverCache, TerrainSettings};
 
-/// Columns across each way of the map, and how many meters of the landscape each is across
-pub const ACROSS: usize = 48;
+/// Columns across each way of the map, and how many meters of the landscape each is across: 720 m
+pub const ACROSS: usize = 72;
 pub const CELL: f32 = 10.0;
 
 /// What the map's to show, see App::map_wanted()

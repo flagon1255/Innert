@@ -1,5 +1,5 @@
 //! The land being built, as the loading screen shows it: the real lie of the land round where the
-//! player's going to stand, a few hundred columns of it, rising out of a dark plate as the world's
+//! player's going to stand, a few thousand columns of it, rising out of a dark plate as the world's
 //! built, the woods springing up on it as the grass grows and the seas filling in last, turning
 //! slowly as if walked round. In greys, as a print cut in wood, see theme.rs.
 //!
@@ -21,8 +21,8 @@ use egui_winit_vulkano::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke
 use super::touch::Touch;
 use crate::worldgen::{self, TerrainSettings};
 
-/// Columns across each way, on the loading screen
-const ACROSS: usize = 34;
+/// Columns across each way, on the loading screen: about 150 m, the player's own in the middle
+pub const ACROSS: usize = 51;
 /// How many meters of the landscape each column is across, on the loading screen
 const CELL_M: f32 = 3.0;
 /// How far down under the lowest column the plate the land rises out of is, in meters
@@ -484,12 +484,17 @@ impl Land {
     /// How high column `i`, `j`'s ground is drawn, in columns over the floor, as far as it's come
     /// up, lifted by the mouse as `touch` has it
     fn ground(&self, view: &View, phase: Phase, i: i32, j: i32, touch: Option<&Touch>) -> Option<f32> {
-        let h = self.height(i, j)?;
+        self.height(i, j)?;
         let k = (i + j * self.across as i32) as usize;
-        let r = self.rises(i, j, phase);
+        Some(self.raised(view, k, self.rises(i, j, phase), touch))
+    }
+
+    /// How high column `k`'s ground is drawn, in columns over the floor, `r` of the way come up,
+    /// lifted by the mouse as `touch` has it
+    fn raised(&self, view: &View, k: usize, r: f32, touch: Option<&Touch>) -> f32 {
         let bottom = self.bottom(view, k);
         let lifted = touch.map_or(0.0, |t| t.lift(k)) * r;
-        Some((bottom + (self.lift(view, h) - bottom) * r + lifted).max(bottom))
+        (bottom + (self.lift(view, self.heights[k]) - bottom) * r + lifted).max(bottom)
     }
 
     /// How high the sea's filled, in columns over the floor: none round sky isles
@@ -580,8 +585,11 @@ impl Land {
         // The sea over column `k`, rippled where the mouse has stirred it
         let water = |k: usize| if self.floating { 0.0 } else { (sea + WATER_RIPPLE * touch.map_or(0.0, |t| t.ripple(k)) * phase.fill).max(0.0) };
 
-        // The plate the land rises out of, unless it's sky isles hanging over nothing
+        // The plate the land rises out of, unless it's sky isles hanging over nothing. Room made for
+        // about a top and two sides of each column, to be filled without being moved about.
         let mut mesh = Mesh::default();
+        mesh.reserve_vertices((n * n * 12) as usize);
+        mesh.reserve_triangles((n * n * 6) as usize);
         if !self.floating {
             let corners = [(-half, -half), (half, -half), (half, half), (-half, half)].map(|(x, y)| project(x, y, 0.0));
             quad(&mut mesh, corners, grey(24.0));
@@ -595,14 +603,17 @@ impl Land {
             }
         }
 
-        // Back to front, as the view's turned
-        let mut order: Vec<(f32, i32, i32)> = (0..n * n)
-            .map(|k| {
-                let (i, j) = (k % n, k / n);
-                (view.nearness(i as f32 + 0.5 - half, j as f32 + 0.5 - half), i, j)
-            })
-            .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Back to front, as the view's turned: row by row from the furthest, each from its furthest
+        // end. A column's never drawn over one nearer than it, as what's on a column stays within
+        // it, and two in rows next to each other, the later nearer one way and further the other,
+        // are side by side, not over each other.
+        let rows = |k: i32, ahead: f32| if ahead >= 0.0 { k } else { n - 1 - k };
+        let order = (0..n * n).map(|k| (rows(k % n, sin_t), rows(k / n, cos_t)));
+        // How far each column's come up, how high its ground's drawn and how high it's drawn sea
+        // and all, worked out once each rather than again for each side of its neighbours'
+        let rises: Vec<f32> = (0..n * n).map(|k| if self.solid(k as usize) { self.rises(k % n, k / n, phase) } else { 0.0 }).collect();
+        let grounds: Vec<f32> = (0..n * n).map(|k| k as usize).map(|k| if self.solid(k) { self.raised(view, k, rises[k], touch) } else { f32::NAN }).collect();
+        let surfaces: Vec<f32> = grounds.iter().enumerate().map(|(k, g)| if g.is_nan() { f32::NAN } else { g.max(water(k)) }).collect();
         // The light from the north-west, its sides lit by how much they face it
         let light = [-FRAC_1_SQRT_2, FRAC_1_SQRT_2];
         // Not on the map, where it'd make the land a grid rather than a land
@@ -610,19 +621,20 @@ impl Land {
         let turned = (sin_t, cos_t);
         // How high each column's drawn now, sea and all, to know how much of its neighbours'
         // sides show
-        let surface = |i: i32, j: i32| self.ground(view, phase, i, j, touch).map(|z| z.max(water((i + j * n) as usize)));
-        for &(_, i, j) in &order {
+        let surface = |i: i32, j: i32| (i >= 0 && j >= 0 && i < n && j < n).then(|| surfaces[(i + j * n) as usize]).filter(|z| !z.is_nan());
+        for (i, j) in order {
             let Some(h) = self.height(i, j) else { continue };
-            let r = self.rises(i, j, phase);
+            let k = (i + j * n) as usize;
+            let r = rises[k];
             if r <= 0.0 {
                 continue;
             }
-            let k = (i + j * n) as usize;
             let (x, y) = (i as f32 + 0.5 - half, j as f32 + 0.5 - half);
-            let ground = self.ground(view, phase, i, j, touch).unwrap();
+            let ground = grounds[k];
             let bottom = self.bottom(view, k);
-            let wet = !self.floating && water(k) > ground + 1e-3;
-            let z = if wet { water(k) } else { ground };
+            let sea_here = water(k);
+            let wet = !self.floating && sea_here > ground + 1e-3;
+            let z = if wet { sea_here } else { ground };
             // How far it's shown in its real colours, where the mouse is and has lately been, and
             // as a click's ripple goes through it
             let tinted = touch.map_or(0.0, |t| t.tint(k)) * r;
@@ -962,8 +974,11 @@ mod tests {
         let land = Land::around(&settings, [195.0, 169.0]);
         // Quick enough to be there by the time the loading screen's drawn
         assert!(started.elapsed().as_millis() < 500, "took {:?}", started.elapsed());
-        let middle = land.height(ACROSS as i32 / 2, ACROSS as i32 / 2).unwrap();
-        let there = worldgen::seen_from_above(&settings, 195.0 + 1.5, 169.0 + 1.5).unwrap();
+        // The middle column, the player's own, right where the player's to stand
+        let c = ACROSS as i32 / 2;
+        assert_eq!(land.middle_of((c, c)), (0.0, 0.0));
+        let middle = land.height(c, c).unwrap();
+        let there = worldgen::seen_from_above(&settings, 195.0, 169.0).unwrap();
         assert!((middle - there).abs() < 1e-3, "{middle} against {there}");
         // Not all one height
         assert!(land.top - land.floor > 4.0);
@@ -1042,7 +1057,7 @@ mod tests {
     #[test]
     fn a_column_in_front_hides_those_behind_it() {
         let mut heights = vec![6.0; ACROSS * ACROSS];
-        let tower = (17, 17);
+        let tower = (ACROSS as i32 / 2, ACROSS as i32 / 2);
         heights[(tower.0 + tower.1 * ACROSS as i32) as usize] = 60.0;
         let land = from_heights(heights, vec![0.0; ACROSS * ACROSS]);
         let half = ACROSS as f32 * 0.5;
@@ -1092,6 +1107,43 @@ mod tests {
                     for (a, b) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
                         let top = view.project(x + a, y + b, z);
                         assert!(top.y >= area.top() - 0.5, "{top:?} over {area:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_land_keeps_clear_of_the_title_and_the_bar() {
+        // The real land where Free Roam starts, its hills and all, as the loading screen Innert
+        // starts with has it, and as the one over the game with what's loading under the title
+        let settings = TerrainSettings { width_m: 224, height_m: 64, voxels_per_meter: 4, seed: 1, grass_tufts: false };
+        let land = Land::around(&settings, worldgen::FREE_ROAM_START);
+        let n = ACROSS as i32;
+        for [w, h] in WINDOWS {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+            let (bar, tip) = super::super::bar_and_tip(screen);
+            assert!(tip <= super::super::page_rect(screen).bottom() - 16.0 && bar < tip - 50.0, "{bar}, {tip} in {w}x{h}");
+            let board = super::super::Words { title: "Innert", subtitle: Some("Free Roam") };
+            for below in [super::super::innert_below(screen), super::super::heading(screen, &board, false).3] {
+                let area = super::super::land_area(screen, below).expect("room for the land");
+                assert!(area.top() > below + 4.0 && area.left() >= 0.0 && area.right() <= w);
+                for t in [0.0, 3.5, 7.1, 11.0, 19.3] {
+                    let view = land.view(area, t);
+                    for j in 0..n {
+                        for i in 0..n {
+                            let Some(z) = land.ground(&view, Phase::DONE, i, j, None) else { continue };
+                            let (x, y) = land.middle_of((i, j));
+                            for (a, b) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+                                // Lifted by the mouse as high as it goes, still under the title
+                                let top = view.project(x + a, y + b, z.max(land.sea(&view, Phase::DONE)) + HEADROOM);
+                                assert!(top.y >= area.top() - 0.5, "{top:?} over {area:?} in {w}x{h}");
+                                // The plate's foot, its edge and all, over the bar
+                                let foot = view.project(x + a, y + b, 0.0) + vec2(0.0, 0.6 * view.scale);
+                                assert!(foot.y < bar - 4.0, "{foot:?} under the bar at {bar} in {w}x{h}");
+                                assert!(foot.x > 0.0 && foot.x < w);
+                            }
+                        }
                     }
                 }
             }
