@@ -6,10 +6,6 @@ the commit it landed in.
 
 ## Queued
 
-16. **Wings that take off and climb** (2026-11-29, "make some wings flyable", "i mean to get up in
-    ai"). RUNNING in `wingflight`: some of the grander wings get a Flight perk; beat them to lift
-    off and climb, a meter that drains while climbing, glide-only wings unchanged.
-
 ## Loose ends (found along the way, not yet asked for)
 
 - Distant explosions may not be drawn: the game draws at most 140 objects a frame, nearest first,
@@ -46,6 +42,11 @@ the commit it landed in.
 - `assets/models/armored_skeleton/base.vox`: a model edit.
 
 ## Done (latest first)
+
+- Flying wings: Seraph, Aurelian, Stormcaller (now rarity 3), Drakeskin and Roc take off (hold
+  jump) and climb, steered by the look, a Wind meter that drains per beat and refills on the
+  ground; fall damage only when it runs out and you let go; ceiling 59 m; flying over raid walls
+  allowed (f1095ee3, 2026-11-29). High up the view hazes at the loaded world's edge.
 
 - The menu map and loading land bigger: 720 m on the menu (72 columns, was 480 m) and ~150 m on the
   loading screen (51 columns, was ~100 m); on screen about 1.4× and 1.25×, as far as a 16:9
