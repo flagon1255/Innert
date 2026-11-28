@@ -261,7 +261,11 @@ impl Progress {
     pub fn show_land(self: &Arc<Self>, settings: TerrainSettings, middle: [f32; 2]) {
         let progress = self.clone();
         let _ = std::thread::Builder::new().name("land shown".into()).spawn(move || {
+            let started = Instant::now();
             let land = Land::around(&settings, middle);
+            if Capture::from_args().is_some() {
+                println!("Loading screen's land read in {:.1} ms, {} columns each way", started.elapsed().as_secs_f64() * 1000.0, land.across());
+            }
             *progress.land.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(land));
         });
     }
@@ -1491,14 +1495,16 @@ impl Backdrop {
 pub const MENU_LEFT: f32 = 60.0;
 
 /// Where the land's drawn beside the menu, in a window `screen` big, the menu at `menu`: in the
-/// room right of it, as big as fits, with as much room either side of it as the menu has to its
-/// left, unless there's too little
+/// room right of it, as big as fits, nearly the whole height, with as much room either side of it
+/// as the menu has to its left, unless there's too little
 fn beside_menu(screen: Rect, menu: Option<Rect>) -> Option<Rect> {
     let menu = menu.unwrap_or_else(|| Rect::from_min_size(pos2(screen.left() + MENU_LEFT, screen.top()), vec2(436.0, screen.height())));
     let gap = (menu.left() - screen.left()).clamp(24.0, MENU_LEFT);
     let (left, right) = (menu.right() + gap, screen.right() - gap);
-    let tall = (screen.height() * 0.7).min((right - left) * 1.0);
-    let middle = screen.center().y + screen.height() * 0.03;
+    // Up to nearly the whole height, the caption under it
+    let edge = (screen.height() * 0.025).clamp(10.0, 26.0);
+    let tall = (screen.height() - 2.0 * edge).min((right - left) * 1.3);
+    let middle = screen.center().y;
     (right - left >= 170.0).then(|| Rect::from_min_max(pos2(left, middle - tall * 0.5), pos2(right, middle + tall * 0.5)))
 }
 
@@ -1659,8 +1665,10 @@ const TIPS: [&str; 12] = [
 /// How long each tip's shown, in seconds
 const TIP_SECONDS: f32 = 7.0;
 
-/// How far down the loading screen the bar is
-const BAR_Y: f32 = 0.82;
+/// How far down the loading screen the tip is at most, the bar over it, and how far over it the bar
+/// is, room for what's being made and for the line under that while the shaders are compiled
+const TIP_Y: f32 = 0.935;
+const BAR_OVER_TIP: f32 = 62.0;
 
 /// Draws the loading screen over the whole window in `layer`, `alpha` of the way opaque: on near
 /// black, framed as a printed page, the title in blackletter, under it `land` rising as it's
@@ -1720,7 +1728,7 @@ fn page_rect(screen: Rect) -> Rect {
 fn heading(screen: Rect, words: &Words, gliding: bool) -> (f32, f32, f32, f32) {
     let innert = gliding || words.title == "Innert";
     let size = if innert { crate::session::TITLE_SIZE } else { (crate::session::TITLE_SIZE * 0.7).min(screen.width() / (words.title.len() as f32 * 0.42).max(1.0)) };
-    let y = (screen.height() * 0.15).max(size * 0.5 + 24.0);
+    let y = (screen.height() * 0.11).max(size * 0.5 + 24.0);
     // Under its letters' tails
     let ornament = y + size * if innert { 0.5 } else { 0.62 } + 6.0;
     let below = if words.subtitle.is_some_and(|s| !s.is_empty()) { ornament + 20.0 } else { ornament };
@@ -1732,14 +1740,21 @@ fn innert_below(screen: Rect) -> f32 {
     heading(screen, &Words { title: "Innert", subtitle: None }, false).3
 }
 
+/// How far down a loading screen `screen` big its tip is, and its bar over it: low on the page,
+/// for the land to have as much room as it can between the title and the bar
+fn bar_and_tip(screen: Rect) -> (f32, f32) {
+    let tip = (screen.height() * TIP_Y).min(page_rect(screen).bottom() - 20.0);
+    (tip - BAR_OVER_TIP, tip)
+}
+
 /// Where the land's drawn on a loading screen `screen` big, its title reaching `below`: in what's
 /// left between that and the bar, if there's room
 fn land_area(screen: Rect, below: f32) -> Option<Rect> {
-    let (w, h) = (screen.width(), screen.height());
+    let w = screen.width();
     let center = w * 0.5;
-    let top = below + 16.0;
-    let bottom = h * BAR_Y - 24.0;
-    let across = (w * 0.64).min((bottom - top) * 1.9);
+    let top = below + 10.0;
+    let bottom = bar_and_tip(screen).0 - 20.0;
+    let across = (w * 0.8).min((bottom - top) * 1.9);
     (bottom > top + 40.0).then(|| Rect::from_min_max(pos2(center - across * 0.5, top), pos2(center + across * 0.5, bottom)))
 }
 
@@ -1749,10 +1764,9 @@ fn paint_words(ctx: &egui::Context, look: &Look, alpha: f32, layer: LayerId, gli
     use crate::theme;
     let painter = ctx.layer_painter(layer);
     let screen = ctx.screen_rect();
-    let (w, h) = (screen.width(), screen.height());
+    let w = screen.width();
     let t = look.start.elapsed().as_secs_f32();
     let fade = |c: Color32| c.gamma_multiply(alpha);
-    let page = page_rect(screen);
 
     // The title, gliding over to the menu's own once that's up
     let center = w * 0.5;
@@ -1775,8 +1789,7 @@ fn paint_words(ctx: &egui::Context, look: &Look, alpha: f32, layer: LayerId, gli
     }
 
     // The bar, what's being made and how far along, and a tip under them
-    let bar_y = h * BAR_Y;
-    let tip_y = (h * 0.905).max(bar_y + 50.0).min(page.bottom() - 18.0);
+    let (bar_y, tip_y) = bar_and_tip(screen);
     let width = (w * 0.42).clamp(220.0, 440.0);
     let bar = Rect::from_min_size(pos2(center - width * 0.5, bar_y), vec2(width, 3.0));
     painter.rect_filled(bar.expand(2.0), 0.0, fade(Color32::from_black_alpha(200)));
@@ -1888,6 +1901,90 @@ mod tests {
     fn every_tip_fits_a_small_window() {
         for tip in TIPS {
             assert!(tip.len() < 100, "{tip}");
+        }
+    }
+
+    #[test]
+    fn the_map_takes_the_room_right_of_the_menu() {
+        let menu = |screen: Rect| Rect::from_min_size(pos2(MENU_LEFT, screen.center().y - 260.0), vec2(436.0, 520.0));
+        for [w, h] in [[1280.0, 600.0], [1548.0, 872.0], [1920.0, 1080.0], [3840.0, 2160.0]] {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+            let room = beside_menu(screen, Some(menu(screen))).unwrap();
+            // Clear of the menu and inside the window, nearly the whole height of it where it's
+            // wide enough, the caption under it inside it too
+            assert!(room.left() >= menu(screen).right() + 24.0 && room.right() <= w - 24.0, "{room:?} in {w}x{h}");
+            assert!(room.top() >= 10.0 && room.bottom() <= h - 10.0, "{room:?} in {w}x{h}");
+            assert!(room.height() >= (h * 0.9).min(room.width() * 1.3) - 1.0, "{room:?} in {w}x{h}");
+        }
+        // And none where there's too little room right of the menu
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 600.0));
+        assert_eq!(beside_menu(narrow, Some(menu(narrow))), None);
+    }
+
+    /// How long the menu's map and the loading screen's land take to work out and to draw, said
+    /// rather than checked, as the machine's busy or not: `cargo test --release the_map_cost --
+    /// --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn what_the_land_and_the_map_cost() {
+        let settings = TerrainSettings { width_m: 224, height_m: 64, voxels_per_meter: 4, seed: 1, grass_tufts: false };
+        let at = worldgen::FREE_ROAM_START;
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let timed = |what: &str, runs: usize, f: &mut dyn FnMut()| {
+            let started = Instant::now();
+            for _ in 0..runs {
+                f();
+            }
+            println!("{what}: {:.2} ms", ms(started.elapsed()) / runs as f64);
+        };
+        let mut land = None;
+        timed("Loading screen's land read", 5, &mut || land = Some(Land::around(&settings, at)));
+        let land = land.unwrap();
+        let wanted = map::Wanted { settings, at: Some(at), realm: None, caption: String::new(), saved: false };
+        let mut bare = None;
+        timed("Menu map's land", 3, &mut || bare = Some(map::build_land(&wanted)));
+        let mut map = None;
+        timed("Menu map, what's on it", 1, &mut || map = Some(bare.as_ref().unwrap().with_sites()));
+        let map = map.unwrap();
+        let mut far = None;
+        timed("Menu map, what's further off", 1, &mut || far = map::far(&map, &|| false));
+        let map = map.with(&far.unwrap());
+        println!("Loading land {} columns of {} m, map {} columns of {} m, {} places on it", land.across(), land.cell(), map.land.across(), map.land.cell(), map.places.len());
+        for [w, h] in [[1548.0, 872.0], [1280.0, 600.0], [1920.0, 1080.0]] {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+            let area = land_area(screen, innert_below(screen)).unwrap();
+            let room = beside_menu(screen, None).map(|b| Rect::from_min_max(b.min, pos2(b.max.x, b.max.y - 30.0))).unwrap();
+            for (what, land, view) in [("loading land", &land, land.view(area, 7.0)), ("menu map", &map.land, map.land.seen(room, 0.9, MAP_ELEVATION, MAP_ELEVATION_HOVERED))] {
+                let ctx = egui::Context::default();
+                let raw = || egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let (mut painting, mut tessellating, mut hitting) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+                let mut vertices = 0;
+                const RUNS: u32 = 40;
+                for k in 0..RUNS {
+                    let out = ctx.run(raw(), |ctx| {
+                        let painter = ctx.layer_painter(LayerId::background());
+                        let started = Instant::now();
+                        land.paint(&painter, &view, 7.0 + k as f32 * 0.016, Phase::DONE, 1.0, 1.0, None);
+                        painting += started.elapsed();
+                        let started = Instant::now();
+                        std::hint::black_box(land.hit(&view, Phase::DONE, view.middle));
+                        hitting += started.elapsed();
+                    });
+                    let started = Instant::now();
+                    let drawn = ctx.tessellate(out.shapes, 1.0);
+                    tessellating += started.elapsed();
+                    vertices = drawn.iter().map(|p| if let egui::epaint::Primitive::Mesh(m) = &p.primitive { m.vertices.len() } else { 0 }).sum::<usize>();
+                }
+                // How big it's drawn: how many points a column is, and the whole land across
+                let across = view.scale * land.across() as f32 * std::f32::consts::SQRT_2;
+                println!(
+                    "{w}x{h} {what}: {:.1} points a column, {across:.0} across at most; painting {:.3} ms, tessellating {:.3} ms, finding the column under the mouse {:.3} ms, {vertices} vertices",
+                    view.scale,
+                    ms(painting) / RUNS as f64,
+                    ms(tessellating) / RUNS as f64,
+                    ms(hitting) / RUNS as f64
+                );
+            }
         }
     }
 
