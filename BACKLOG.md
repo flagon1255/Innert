@@ -6,6 +6,9 @@ the commit it landed in.
 
 ## Queued
 
+Nothing queued (2026-11-29). Still owed: a quiet-machine frame-time A/B of everything merged since
+2026-11-24.
+
 ## Loose ends (found along the way, not yet asked for)
 
 - Distant explosions may not be drawn: the game draws at most 140 objects a frame, nearest first,
