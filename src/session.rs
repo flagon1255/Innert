@@ -406,7 +406,7 @@ impl App {
                     settings: TerrainSettings { seed: REALMS[realm].seed, ..settings },
                     at: Some([p[0] as f32, p[1] as f32]),
                     realm: Some(MapRealm { realm, start: [start.x, start.y], ahead, progress: Some(progress) }),
-                    caption: format!("Realms · {}, where you left off", REALMS[realm].name),
+                    caption: format!("Realms · {}", REALMS[realm].name),
                     saved: true,
                 }
             }
@@ -416,7 +416,7 @@ impl App {
                     settings: TerrainSettings { seed: save.seed, ..settings },
                     at: Some([p[0] as f32, p[1] as f32]),
                     realm: None,
-                    caption: format!("Free Roam · seed {}, where you left off", save.seed),
+                    caption: format!("Free Roam · seed {}", save.seed),
                     saved: true,
                 }
             }
