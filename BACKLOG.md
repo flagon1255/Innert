@@ -51,6 +51,11 @@ the commit it landed in.
 
 ## Done (latest first)
 
+- GitHub release v0.2.0 with InnertSetup.exe and Innert.zip
+  (https://github.com/flagon1255/Innert/releases/tag/v0.2.0), made with the GitHub CLI
+  (C:\Program Files\GitHub CLI\gh.exe, signed in as flagon1255). The repo is public. Built exes
+  go to releases, not into git (2026-11-29).
+
 - A PowerShell installer: install.ps1 (and "Install Innert.cmd" to double-click), shipped in the
   zip by package.ps1. It checks 64-bit Windows 10/11, a real graphics card, Vulkan (offers the
   maker's driver page), the Visual C++ runtime (bundled, else offers Microsoft's), disk space and
