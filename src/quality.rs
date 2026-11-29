@@ -94,6 +94,11 @@ pub struct Settings {
     /// dark, see shadeSurface() in shaders\traverse.comp: a lookup or two a pixel, cheap enough for
     /// Low, but off in every preset while it's a prototype, `--set smooth_ground=on` to try it
     pub smooth_ground: bool,
+    /// Natural ground and rock lit as smooth land: normals and shade in hollows from the 4x4x4
+    /// voxels round each corner of a face, kept with its light, so the light runs on from face to
+    /// face and the grid doesn't show, see terrainCorners() in shaders\traverse.comp. Off in every
+    /// preset while it's a prototype, `--set smooth_terrain=on` to try it.
+    pub smooth_terrain: bool,
 }
 
 /// Whether a setting's value says on, as `--set fine_detail=on` does
@@ -142,6 +147,7 @@ impl Preset {
             // A sub-voxel's about a pixel across at 10 m at High's render scale, half of one at 20 m
             detail_m: [14.0, 24.0],
             smooth_ground: false,
+            smooth_terrain: false,
         };
         match self {
             Preset::Low => Settings {
@@ -371,6 +377,7 @@ mod tests {
         for p in Preset::ALL {
             assert!(!p.settings().fine_detail, "{}", p.name());
             assert!(!p.settings().smooth_ground, "{}", p.name());
+            assert!(!p.settings().smooth_terrain, "{}", p.name());
         }
         assert_eq!(Preset::Low.settings().detail_m, [0.0, 0.0]);
         for p in [Preset::Medium, Preset::High, Preset::Ultra] {

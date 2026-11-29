@@ -29,6 +29,8 @@ const uint FLAG_REFLECTIONS = 1u << 16;
 const uint FLAG_DETAIL = 1u << 17;
 // The sides of steps of ground lit as their tops, see shadeSurface()
 const uint FLAG_SMOOTH_GROUND = 1u << 18;
+// Natural ground and rock lit as smooth land over many voxels, see terrainCorners()
+const uint FLAG_SMOOTH_TERRAIN = 1u << 19;
 
 // Has to match the material ids in src\worldgen.rs
 const uint MAT_GRASS = 1;
@@ -272,8 +274,11 @@ layout(set = 3, binding = 5) readonly buffer Lights {
 layout(set = 3, binding = 6) buffer LightCache {
     uint cache[];
 };
+// Then, for natural ground and rock with FLAG_SMOOTH_TERRAIN, the way the land faces and how open it
+// is at the face's four corners, see terrainCorners(): two words of normals, 16 bits each, and one of
+// how open, a byte each, 0 for not worked out yet.
 // Has to match LIGHT_CACHE_WORDS in main.rs
-const uint CACHE_WORDS = 13;
+const uint CACHE_WORDS = 16;
 const uint CACHE_PROBES = 8;
 const float CACHE_SCALE = 1024.0;
 // Once a face has this many samples it only takes the odd one more, so it can follow changes
@@ -684,6 +689,10 @@ vec3 realmGrade(vec3 albedo, vec3 p) {
     return albedo;
 }
 
+// Set while working out the colour of land lit as smooth land, see FLAG_SMOOTH_TERRAIN: each voxel
+// is then hardly a different shade from the next, so the grid doesn't show in it
+bool g_soft_albedo = false;
+
 vec3 materialAlbedo(uint material, uvec3 coord) {
     vec3 color = pow(PALETTE[min(material, PALETTE_SIZE - 1)], vec3(2.2));
     // Every voxel is a slightly different shade, so the voxels show even on flat ground. Clumps of
@@ -692,6 +701,8 @@ vec3 materialAlbedo(uint material, uvec3 coord) {
     float clump = float(hash(coord / 4 + 7919u) & 0xFFu) / 255.0;
     float region = float(hash(coord / 16 + 104729u) & 0xFFu) / 255.0;
     color *= mix(vec3(1.06, 1.0, 0.9), vec3(0.94, 1.0, 1.08), region);
+    if (g_soft_albedo)
+    return color * (0.88 + 0.04 * fine + 0.16 * clump);
     return color * (0.86 + 0.18 * fine + 0.10 * clump);
 }
 
@@ -936,7 +947,7 @@ uvec2 rockMask(uvec3 g, uint open) {
                     // edges wandering a little, each standing out or in by a step or two
                     float z = a == 0u ? float(c.y * 4u + j) : float(c.x * 4u + i);
                     uint layer = uint((z + 10.0 * crack) / 12.0);
-                    depth = 0.3 + 3.4 * lump * lump + float(hash(layer * 0x9e3779b9u ^ (g.x >> 5) * 73856093u ^ (g.y >> 5) * 19349663u) % 3u) * 1.3;
+                    depth = 0.3 + 3.4 * lump * lump + float(((layer * 0x9e3779b9u ^ (g.x >> 5) * 73856093u ^ (g.y >> 5) * 19349663u) * 0x85ebca6bu >> 16) % 3u) * 1.3;
                 }
                 if (abs(crack - 0.5) < 0.018)
                 depth = 7.5;
@@ -992,10 +1003,19 @@ uvec2 leafMask(uvec3 g) {
         if (level + 1.5 < float(corner[a]) || level - 1.5 > float(corner[a]) + 4.0)
         continue;
         for (uint j = 0; j < 4; j++) {
-            uint row = corner[va] + j;
+            // Off the middle of the cell by up to two sub-voxels either way, so the gaps between
+            // leaves don't line up in a grid the sun shows through
+            int sv = int((hp >> 24) & 3u) - 2 + int(p);
+            int su = int((hp >> 26) & 3u) - 2 + int(p);
+            int sr = int(corner[va] + j) - sv;
+            if (sr < 0 || sr > 7)
+            continue;
             // Half of them the other way round, so they point every way
-            uint r = (hp & 0x10000000u) != 0u ? 7u - row : row;
-            uint bits = ((r < 4u ? shape.x >> (r * 8u) : shape.y >> ((r - 4u) * 8u)) >> corner[ua]) & 0xFu;
+            uint r = (hp & 0x10000000u) != 0u ? 7u - uint(sr) : uint(sr);
+            uint line = (r < 4u ? shape.x >> (r * 8u) : shape.y >> ((r - 4u) * 8u)) & 0xFFu;
+            line = su >= 0 ? line << uint(su) : line >> uint(-su);
+            uint row = corner[va] + j;
+            uint bits = (line >> corner[ua]) & 0xFu;
             int l = int(floor(level + tilt * (float(row) - 3.5))) - int(corner[a]);
             if (bits == 0u || l < 0 || l > 3)
             continue;
@@ -2415,6 +2435,7 @@ uint cacheEntry(Hit hit, bool make) {
                 cache[e + 5] = pc.frame;
                 cache[e + 6] = 0;
                 cache[e + 12] = 0;
+                cache[e + 15] = 0;
                 return e;
             }
             if (was == key)
@@ -2444,6 +2465,103 @@ void unpackShape(uint shape, out vec3 normal, out float ao) {
     vec3 n = (vec3(shape & 0xFFu, shape >> 8 & 0xFFu, shape >> 16 & 0xFFu) - 128.0) / 127.0;
     normal = normalize(n);
     ao = float(shape >> 24) / 255.0;
+}
+
+// Natural ground and rock, lit as smooth land rather than voxel by voxel with FLAG_SMOOTH_TERRAIN.
+// Moss too, and not what's built of cut stone, bricks or planks.
+bool naturalTerrain(uint m) {
+    return detailRock(m) || detailGround(m) || m == 20u;
+}
+
+// A normal in 16 bits, folded onto an octahedron, a byte each way
+uint packOctahedral(vec3 n) {
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    vec2 o = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    uvec2 q = uvec2(round(clamp(o * 0.5 + 0.5, 0.0, 1.0) * 255.0));
+    return q.x | q.y << 8;
+}
+
+vec3 unpackOctahedral(uint p) {
+    vec2 o = vec2(p & 0xFFu, (p >> 8) & 0xFFu) / 255.0 * 2.0 - 1.0;
+    vec3 n = vec3(o, 1.0 - abs(o.x) - abs(o.y));
+    if (n.z < 0.0)
+    n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(n);
+}
+
+// The way the land faces, and how open it is, at the four corners of a face of the main world, kept
+// in its light cache entry `e`: from the 4x4x4 voxels round each corner, the nearest counting most,
+// so it's smooth over a few voxels and the same for every face that meets at a corner, and the
+// light runs on across them as over smooth land. Hollows and the clefts in rock come out less open,
+// so they're shaded, bulges more. `face` is the face, axis * 2 + 1 for facing up the axis.
+void terrainCorners(uvec3 coord, uint face, uint e) {
+    uint a = face >> 1;
+    uint ua = (a + 1) % 3;
+    uint va = (a + 2) % 3;
+    int plane = int(coord[a]) + int(face & 1u);
+    // The 5x5x4 voxels round the face's corners: across it two either side, two in front of it
+    // and two behind, bit (u + 2) + 5 (v + 2) + 25 (w + 2)
+    uint solid[4] = uint[4](0u, 0u, 0u, 0u);
+    for (int k = 0; k < 100; k++) {
+        ivec3 c;
+        c[ua] = int(coord[ua]) + k % 5 - 2;
+        c[va] = int(coord[va]) + (k / 5) % 5 - 2;
+        c[a] = plane + k / 25 - 2;
+        if (isSolid(MAIN, c))
+        solid[k >> 5] |= 1u << (k & 31);
+    }
+    uint normals[2] = uint[2](0u, 0u);
+    uint open = 0u;
+    for (uint corner = 0; corner < 4u; corner++) {
+        int cu = int(corner & 1u);
+        int cv = int(corner >> 1);
+        vec3 n = vec3(0);
+        float air = 0.0;
+        float all = 0.0;
+        for (int w = -2; w < 2; w++) {
+            for (int v = -2; v < 2; v++) {
+                for (int u = -2; u < 2; u++) {
+                    vec3 off = vec3(u, v, w) + 0.5;
+                    vec3 weight = mix(vec3(0.35), vec3(1.0), lessThan(abs(off), vec3(1.0)));
+                    float k = weight.x * weight.y * weight.z;
+                    int bit = (u + cu + 2) + 5 * (v + cv + 2) + 25 * (w + 2);
+                    bool here = (solid[bit >> 5] >> (bit & 31) & 1u) != 0u;
+                    n += (here ? -k : k) * off;
+                    air += here ? 0.0 : k;
+                    all += k;
+                }
+            }
+        }
+        vec3 world = vec3(0);
+        world[ua] = n.x;
+        world[va] = n.y;
+        world[a] = n.z;
+        vec3 facing = vec3(faceStep(face));
+        world = dot(world, world) > 1e-4 ? normalize(world) : facing;
+        // Never facing away from the face it's on, which would light it from behind
+        if (dot(world, facing) < 0.2)
+        world = normalize(world + facing * (0.2 - dot(world, facing) + 0.05));
+        normals[corner >> 1] |= packOctahedral(world) << (16u * (corner & 1u));
+        // Flat land is half air: as open as can be. Less is a hollow.
+        float openness = clamp(air / all * 2.0, 0.0, 1.0);
+        open |= (1u + uint(round(openness * 254.0))) << (8u * corner);
+    }
+    cache[e + 13] = normals[0];
+    cache[e + 14] = normals[1];
+    cache[e + 15] = open;
+}
+
+// The way the land faces and how open it is where `local` is on a face whose corners are worked
+// out, 0-1 across it along its two axes
+void terrainAt(uint e, vec2 local, out vec3 normal, out float open) {
+    uint n0 = cache[e + 13];
+    uint n1 = cache[e + 14];
+    uint o = cache[e + 15];
+    vec3 a = mix(unpackOctahedral(n0 & 0xFFFFu), unpackOctahedral(n0 >> 16), local.x);
+    vec3 b = mix(unpackOctahedral(n1 & 0xFFFFu), unpackOctahedral(n1 >> 16), local.x);
+    normal = normalize(mix(a, b, local.y));
+    vec4 opens = (vec4(o & 0xFFu, (o >> 8) & 0xFFu, (o >> 16) & 0xFFu, o >> 24) - 1.0) / 254.0;
+    open = mix(mix(opens.x, opens.y, local.x), mix(opens.z, opens.w, local.x), local.y);
 }
 
 // Adds a sample of bounced light to a cache entry. Once it has plenty, half of what it has is
@@ -3422,6 +3540,20 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         } else {
             unpackShape(shape, normal, ao);
         }
+        // Natural land lit as smooth land: its normal and how open it is from the land round about,
+        // over a few voxels, running on smoothly from face to face, see terrainCorners(). Worked out
+        // when the face is new to the light cache, and now and then after to follow the land changing.
+        bool terrain = (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
+        if (terrain) {
+            if (cache[e + 15] == 0u || (reshape && ((pc.frame / 2u + e / CACHE_WORDS) & 15u) == 0u))
+            terrainCorners(hit.coord, uint(faceId(hit.local_normal)), e);
+            uint ua = (hit.axis + 1u) % 3u;
+            uint va = (hit.axis + 2u) % 3u;
+            vec3 local = clamp(origin + dir * hit.t - vec3(hit.coord), 0.0, 1.0);
+            float open;
+            terrainAt(e, vec2(local[ua], local[va]), normal, open);
+            ao = mix(0.25, 1.0, open);
+        }
         // Spells and the like move too fast to keep their light, so theirs is worked out every frame
         float new_reaches, new_through;
         vec3 new_still, new_moving;
@@ -3448,7 +3580,9 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             through = new_through;
         }
 
+        g_soft_albedo = terrain;
         vec3 albedo = realmAlbedo(hit, material);
+        g_soft_albedo = false;
         // view.detail.z & 4 shows what's drawn how: sub-voxels of rock red, leaves green, ground
         // blue, ground seen through smoothed ground magenta, whole voxels grey
         if ((uint(view.detail.z) & 4u) != 0u) {
@@ -3531,7 +3665,8 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             color += leafTransmission(behind, dir, albedo, through);
         }
         // The denoiser keeps sub-voxels facing different ways apart
-        guide = vec4(albedo, faceId(detailed ? vec3(faceStep((fine >> 6) & 7u)) : hit.normal));
+        // and smooth land isn't kept apart face by face, so its light's smoothed across them
+        guide = vec4(albedo, faceId(detailed ? vec3(faceStep((fine >> 6) & 7u)) : (terrain ? normal : hit.normal)));
 
         vec3 indirect = vec3(0);
         bool bounce = false;

@@ -181,6 +181,8 @@ const FLAG_REFLECTIONS: u32 = 1 << 16;
 const FLAG_DETAIL: u32 = 1 << 17;
 // The sides of steps of ground lit as their tops, see shadeSurface() in shaders\traverse.comp
 const FLAG_SMOOTH_GROUND: u32 = 1 << 18;
+// Natural ground and rock lit as smooth land over many voxels, see terrainCorners() there
+const FLAG_SMOOTH_TERRAIN: u32 = 1 << 19;
 
 // Has to match shaders\traverse.comp
 const SUN_MAP_MODE: u32 = 100;
@@ -454,7 +456,7 @@ const LIGHT_MARGIN_M: f32 = 12.0;
 const LIGHT_FADE_M: f32 = 4.0;
 /// Has to match CACHE_WORDS in shaders\traverse.comp. How many entries the light cache has is
 /// up to how much memory the graphics card has, see memory.rs: the shader goes by how big it is.
-const LIGHT_CACHE_WORDS: u64 = 13;
+const LIGHT_CACHE_WORDS: u64 = 16;
 
 // The box of fine detail around the camera, in meters. It gets rebuilt once the camera
 // gets this far from where it was last built.
@@ -1435,6 +1437,8 @@ struct App {
     detail_debug: u32,
     // The sides of steps of ground lit as their tops, see quality::Settings::smooth_ground
     smooth_ground: bool,
+    // Natural ground and rock lit as smooth land, see quality::Settings::smooth_terrain
+    smooth_terrain: bool,
     // Leaves drifting down from the trees round about, see leaves.rs
     falling_leaves: bool,
     sunbeams: bool,
@@ -3365,6 +3369,8 @@ impl App {
             detail_debug: setting("detail_debug").and_then(|v| v.parse().ok()).unwrap_or(0),
             // `--set smooth_ground=on`
             smooth_ground: setting("smooth_ground").map_or(preset.smooth_ground, quality::said_on),
+            // `--set smooth_terrain=on`
+            smooth_terrain: setting("smooth_terrain").map_or(preset.smooth_terrain, quality::said_on),
             // `--set leaves=0` hides the falling leaves, as turning them off in the settings does
             falling_leaves: flag("leaves", quality::kept_leaves().unwrap_or(preset.falling_leaves)),
             sunbeams: flag("sunbeams", false),
@@ -5382,6 +5388,7 @@ impl App {
         self.fine_detail = s.fine_detail;
         self.detail_m = s.detail_m;
         self.smooth_ground = s.smooth_ground;
+        self.smooth_terrain = s.smooth_terrain;
         // Unless they've been turned on or off themselves
         self.falling_leaves = quality::kept_leaves().unwrap_or(s.falling_leaves);
         self.denoise = s.denoise;
@@ -7017,6 +7024,9 @@ impl App {
                         if ui.checkbox(&mut self.smooth_ground, "Smooth Steps of Ground (prototype)").changed() {
                             self.reset_accum = true;
                         }
+                        if ui.checkbox(&mut self.smooth_terrain, "Land Lit as Smooth Land (prototype)").changed() {
+                            self.reset_accum = true;
+                        }
                         if ui.checkbox(&mut self.falling_leaves, "Falling Leaves").changed() {
                             quality::keep_leaves(self.falling_leaves);
                         }
@@ -7260,6 +7270,9 @@ impl App {
         }
         if self.smooth_ground {
             flags |= FLAG_SMOOTH_GROUND;
+        }
+        if self.smooth_terrain {
+            flags |= FLAG_SMOOTH_TERRAIN;
         }
 
         let mut post_flags = 0;
@@ -8354,7 +8367,10 @@ mod tests {
         assert!(TRAVERSE.contains(&format!("const uint FLAG_DETAIL = 1u << {};", FLAG_DETAIL.trailing_zeros())));
         assert!(TRAVERSE.contains(&format!("const uint FLAG_SMOOTH_GROUND = 1u << {};", FLAG_SMOOTH_GROUND.trailing_zeros())));
         assert_eq!(FLAG_DETAIL & (FLAG_SHADOWS | FLAG_AO | FLAG_GI | FLAG_SUNBEAMS | FLAG_GRASS | FLAG_WATER | FLAG_SMOOTH | FLAG_WIND | FLAG_SHAFTS | FLAG_REFLECTIONS), 0);
+        assert!(TRAVERSE.contains(&format!("const uint FLAG_SMOOTH_TERRAIN = 1u << {};", FLAG_SMOOTH_TERRAIN.trailing_zeros())));
         assert_eq!(FLAG_SMOOTH_GROUND & (FLAG_DETAIL | FLAG_REFLECTIONS), 0);
+        assert_eq!(FLAG_SMOOTH_TERRAIN & (FLAG_DETAIL | FLAG_SMOOTH_GROUND | FLAG_REFLECTIONS), 0);
+        assert!(TRAVERSE.contains(&format!("const uint CACHE_WORDS = {LIGHT_CACHE_WORDS};")));
         // Two matrices, eight vectors, and the detail's
         assert_eq!(std::mem::size_of::<View>(), 2 * 64 + 8 * 16 + 16);
         let view = &TRAVERSE[TRAVERSE.find("uniform View {").unwrap()..];
