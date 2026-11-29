@@ -20,6 +20,19 @@ Waiting for go (2026-11-29, "To backlog"):
     tests against every NPC kind's drawn shape (heads, limbs, tall or thin ones like skeletons):
     today hits test a sphere at body().1 round center(), which can miss heads. Pairs with 21.
 
+23. **Golden-hour light** (2026-11-29, a screenshot of John Lin's engine: a backlit forest with sun
+    shafts, "How we can achieve this"). Waiting for go. Cheap: light through backlit leaves, warmer
+    and stronger shafts at low sun, bright haze round the sun, soft bloom and a warm grade; then
+    denser undergrowth placed by light as a second, costlier job.
+
+24. **Fine detail near the camera** (2026-11-29, "Could we somehow increase voxels ?", then a
+    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE RUNNING in
+    `finedetail`: the world stays 16 voxels per metre; within ~30 m chosen materials (rock, leaves
+    first) are split into 4×4×4 sub-voxels (64 per metre) made from the coarse voxel, its material
+    and noise, fading out with distance, off on Low. The whole world at 32 per metre was ruled out
+    (≈6 GB of voxels, past a GTX 960 and the RTX 4050). Prototype first, the user judges look and
+    cost before it goes wider.
+
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
 
