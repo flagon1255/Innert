@@ -140,7 +140,7 @@ impl Preset {
             live_npcs: crate::baked::LIVE_RANGE,
             fine_detail: false,
             // A sub-voxel's about a pixel across at 10 m at High's render scale, half of one at 20 m
-            detail_m: [16.0, 28.0],
+            detail_m: [14.0, 24.0],
             smooth_ground: false,
         };
         match self {
@@ -167,7 +167,7 @@ impl Preset {
                 fast_upscale: true,
                 flowing_water_m: 48.0,
                 live_npcs: 28,
-                detail_m: [12.0, 22.0],
+                detail_m: [10.0, 16.0],
                 ..high
             },
             Preset::High => high,

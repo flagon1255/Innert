@@ -2594,7 +2594,9 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
         let v = world.material_at(x, y, z);
         !worldgen::is_passable(v) && !leafy(v)
     });
-    let top = |x: i64, y: i64| (0..sz).rev().find(|&z| !worldgen::is_passable(world.material_at(x, y, z)));
+    // The top of anything there, leaves and all, which one can walk through
+    let something = |v: u8| !matches!(v, AIR | WATER | FOAM);
+    let top = |x: i64, y: i64| (0..sz).rev().find(|&z| something(world.material_at(x, y, z)));
     // Anywhere in the world, the nearer the better
     let reach = sx.max(sy);
     let mut best: Option<(f64, Vector3<f64>, Vector3<f64>)> = None;
@@ -2704,7 +2706,7 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                         };
                         let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eg as f64 + 1.7 * m);
                         // Not in a bush or under another crown
-                        if (eg + 1..eg + 4 * vpm).any(|z| !worldgen::is_passable(world.material_at(ex, ey, z))) || (eye.z - crown.z).abs() > 6.0 * m {
+                        if (eg + 1..eg + 4 * vpm).any(|z| something(world.material_at(ex, ey, z))) || (eye.z - crown.z).abs() > 6.0 * m {
                             continue;
                         }
                         consider((t - bottom) as f64 / m - near * 0.2, eye, crown);
