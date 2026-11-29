@@ -2618,7 +2618,8 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
             };
             match kind {
                 // Ground that rises a meter or two over three, evenly, in steps: from below it
-                "slope" | "sand" | "grass" => {
+                // `bank` looks down it from above, as down to a river
+                "slope" | "sand" | "grass" | "bank" => {
                     let v = world.material_at(x, y, g);
                     let wanted = match kind {
                         "sand" => matches!(v, SAND),
@@ -2631,7 +2632,8 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                     for (ax, ay) in ways {
                         let (lx, ly) = (x + ax * 3 * vpm, y + ay * 3 * vpm);
                         let (mx, my) = (x + ax * 3 * vpm / 2, y + ay * 3 * vpm / 2);
-                        let (ex, ey) = (x + (ax as f64 * away * m) as i64, y + (ay as f64 * away * m) as i64);
+                        let back = if kind == "bank" { -1.0 } else { 1.0 };
+                        let (ex, ey) = (x + (back * ax as f64 * away * m) as i64, y + (back * ay as f64 * away * m) as i64);
                         if !inside(lx, ly) || !inside(ex, ey) {
                             continue;
                         }
@@ -2639,7 +2641,7 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                             continue;
                         };
                         let rise = (g - low) as f64 / m;
-                        if !(0.6..=2.5).contains(&rise) || ((mid - (g + low) / 2) as f64 / m).abs() > 0.3 || eg > g + vpm {
+                        if !(0.6..=2.5).contains(&rise) || ((mid - (g + low) / 2) as f64 / m).abs() > 0.3 || eg > g + 2 * vpm || (kind == "bank" && eg < g) {
                             continue;
                         }
                         let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eg as f64 + 1.7 * m);
@@ -2663,11 +2665,9 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                             continue;
                         }
                         // Out in the open, not down a crevice: nothing much higher than the eye's
-                        // feet 5 m behind it or to either side
-                        let open = [(ax, ay), (-ay, ax), (ay, -ax)].iter().all(|&(ox, oy)| {
-                            let (bx, by) = (ex + ox * 5 * vpm, ey + oy * 5 * vpm);
-                            inside(bx, by) && top(bx, by).is_some_and(|b| b <= eye_ground + 2 * vpm)
-                        });
+                        // feet 5 m behind it
+                        let (bx, by) = (ex + ax * 5 * vpm, ey + ay * 5 * vpm);
+                        let open = inside(bx, by) && top(bx, by).is_some_and(|b| b <= eye_ground + 3 * vpm);
                         if !open || top(ex, ey).is_none_or(|t| t > eye_ground) {
                             continue;
                         }
@@ -8344,6 +8344,64 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TRAVERSE: &str = include_str!("../shaders/traverse.comp");
+
+    /// Fine detail's flags and the view's room for its distances are where the shader looks for
+    /// them, and the view's still within what the uniform buffer has room for
+    #[test]
+    fn fine_detail_flags_match_the_shader() {
+        assert!(TRAVERSE.contains(&format!("const uint FLAG_DETAIL = 1u << {};", FLAG_DETAIL.trailing_zeros())));
+        assert!(TRAVERSE.contains(&format!("const uint FLAG_SMOOTH_GROUND = 1u << {};", FLAG_SMOOTH_GROUND.trailing_zeros())));
+        assert_eq!(FLAG_DETAIL & (FLAG_SHADOWS | FLAG_AO | FLAG_GI | FLAG_SUNBEAMS | FLAG_GRASS | FLAG_WATER | FLAG_SMOOTH | FLAG_WIND | FLAG_SHAFTS | FLAG_REFLECTIONS), 0);
+        assert_eq!(FLAG_SMOOTH_GROUND & (FLAG_DETAIL | FLAG_REFLECTIONS), 0);
+        // Two matrices, eight vectors, and the detail's
+        assert_eq!(std::mem::size_of::<View>(), 2 * 64 + 8 * 16 + 16);
+        let view = &TRAVERSE[TRAVERSE.find("uniform View {").unwrap()..];
+        assert!(view[..view.find("} view;").unwrap()].trim_end().ends_with("vec4 detail;"));
+    }
+
+    /// The materials split into sub-voxels are the rock, leaves and ground worldgen makes, by id
+    #[test]
+    fn fine_detail_materials_match_worldgen() {
+        use worldgen::material::*;
+        let ids = |ms: &[u8]| ms.iter().map(|m| format!("m == {m}u")).collect::<Vec<_>>().join(" || ");
+        assert!(TRAVERSE.contains(&ids(&[STONE, ROCK, SANDSTONE, LIMESTONE, SLATE, BASALT])));
+        assert!(TRAVERSE.contains(&format!("m == {LEAVES}u || (m >= {LEAVES_DARK}u && m <= {LEAVES_RED}u) || m == {PINE}u || m == {BLOSSOM}u || m == {WILLOW}u || m == {PALM_LEAF}u || m == {LEAVES_LIME}u || m == {LEAVES_CRIMSON}u")));
+        assert!(TRAVERSE.contains(&ids(&[GRASS, DIRT, SAND, SNOW, GRAVEL, JUNGLE_GRASS, CLAY_BANK])));
+        assert_eq!((LEAVES_DARK, LEAVES_RED), (13, 16));
+    }
+
+    /// The table of leaf outlines in the shader is the pointed ovals it says, turned eight ways, big
+    /// and smaller, worked out here the same way: so every leaf of the same voxel comes out the same
+    /// every frame and every run, and each fits its 8x8 cell with room round it
+    #[test]
+    fn leaf_shapes_are_the_ovals_they_say() {
+        let table = &TRAVERSE[TRAVERSE.find("LEAF_SHAPES[16] = uvec2[16](").unwrap()..];
+        let table = &table[..table.find(");").unwrap()];
+        let words: Vec<u64> = table.split("0x").skip(1).map(|w| u64::from_str_radix(&w[..8], 16).unwrap()).collect();
+        assert_eq!(words.len(), 32);
+        for (n, (len, wide)) in [(4.4f64, 2.8f64), (3.4, 2.1)].into_iter().enumerate() {
+            for k in 0..8 {
+                let (ay, ax) = (k as f64 * std::f64::consts::PI / 8.0).sin_cos();
+                let mut shape = 0u64;
+                for j in 0..8 {
+                    for i in 0..8 {
+                        let (qx, qy) = (i as f64 + 0.5 - 4.0, j as f64 + 0.5 - 4.0);
+                        let x = (qx * ax + qy * ay) / len;
+                        let w = if x > 0.0 { wide * (1.0 - 0.6 * x) } else { wide };
+                        let y = (-qx * ay + qy * ax) / w;
+                        if x * x + y * y < 1.0 {
+                            shape |= 1 << (j * 8 + i);
+                        }
+                    }
+                }
+                let at = (n * 8 + k) * 2;
+                assert_eq!(words[at] | words[at + 1] << 32, shape, "shape {}", n * 8 + k);
+                assert!(shape.count_ones() >= 12, "shape {} is a leaf, not a speck", n * 8 + k);
+            }
+        }
+    }
 
     /// Walking down a cave lit by a torch every few meters, far more than STILL_LIGHTS of them in
     /// sight, the lights sent never go over STILL_LIGHTS, the nearest is always lit full, and none

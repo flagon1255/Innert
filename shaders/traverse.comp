@@ -3465,7 +3465,9 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             uint fine_face = (fine >> 6) & 7u;
             uint b = fine & 63u;
             ivec3 sub = ivec3(b & 3u, (b >> 2) & 3u, b >> 4);
-            fine_normal = normalize(vec3(faceStep(fine_face)) + 0.35 * normal);
+            // The sub-voxel's own face, over the way the surface round it faces, so the rock keeps
+            // its shape in the light as well as its crags
+            fine_normal = normalize(0.7 * vec3(faceStep(fine_face)) + normal);
             float shining = cached ? reaches : new_reaches;
             bool ground = (fine & FINE_GROUND) != 0u;
             bool rock = (fine & (FINE_LEAF | FINE_GROUND)) == 0u;
