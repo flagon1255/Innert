@@ -26,7 +26,7 @@ Waiting for go (2026-11-29, "To backlog"):
     denser undergrowth placed by light as a second, costlier job.
 
 24. **Fine detail near the camera** (2026-11-29, "Could we somehow increase voxels ?", then a
-    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE PAUSED 2026-11-29 ("pause for now"), handoff in <scratchpad>inedetailhandoff.md, in
+    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE RUNNING again (2026-11-29, "continue") in
     `finedetail`: the world stays 16 voxels per metre; within ~30 m chosen materials (rock, leaves
     first) are split into 4×4×4 sub-voxels (64 per metre) made from the coarse voxel, its material
     and noise, fading out with distance, off on Low. The whole world at 32 per metre was ruled out
