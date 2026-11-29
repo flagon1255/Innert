@@ -53,6 +53,13 @@ Waiting for go (2026-11-29, "To backlog"):
       distortion through the voxels), much less of it in the distance, and check the "Wind in
       the Leaves" setting's default; consider off, or a gentle mode, by default.
 
+26. **Gathering only with tools, not with G** (2026-11-29, "gathering should be only done with tools,
+    and not with G"). Waiting for go. Today holding G gathers from trees, rocks and clay, bare
+    hands working (tools 2–4× faster). Instead: gather by swinging the right tool (axe on trees,
+    pickaxe on rock, shovel on clay and dirt) with the normal attack; no G gather, and no bare-hand
+    gathering. Update the Controls window, hints, readme and tests; check starting kits give a
+    tool so a new player can still begin, and that felling trees still works.
+
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
 
