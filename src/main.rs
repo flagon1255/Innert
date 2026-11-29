@@ -2579,7 +2579,8 @@ impl Placed {
 
 /// Where to look at fine detail from in `world`, the nearest good spot to column `around`, in its
 /// voxels: the eye and what it looks at. `cliff` faces a rock face at least 3 m high from `away`
-/// meters, `tree` a tree's crown from as far, `under` stands under a crown looking up into it.
+/// meters (`stone` one of grey stone), `tree` a tree's crown from as far, `under` stands under a
+/// crown looking up into it, `slope` (`sand`, `grass`) looks up a slope of ground from as far.
 fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option<(Vector3<f64>, Vector3<f64>)> {
     use worldgen::material::*;
     let vpm = world.voxels_per_meter as i64;
@@ -2614,7 +2615,36 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                 continue;
             };
             match kind {
-                "cliff" => {
+                // Ground that rises a meter or two over three, evenly, in steps: from below it
+                "slope" | "sand" | "grass" => {
+                    let v = world.material_at(x, y, g);
+                    let wanted = match kind {
+                        "sand" => matches!(v, SAND),
+                        "grass" => matches!(v, GRASS | JUNGLE_GRASS),
+                        _ => matches!(v, GRASS | DIRT | SAND | SNOW | GRAVEL | JUNGLE_GRASS | CLAY_BANK),
+                    };
+                    if !wanted {
+                        continue;
+                    }
+                    for (ax, ay) in ways {
+                        let (lx, ly) = (x + ax * 3 * vpm, y + ay * 3 * vpm);
+                        let (mx, my) = (x + ax * 3 * vpm / 2, y + ay * 3 * vpm / 2);
+                        let (ex, ey) = (x + (ax as f64 * away * m) as i64, y + (ay as f64 * away * m) as i64);
+                        if !inside(lx, ly) || !inside(ex, ey) {
+                            continue;
+                        }
+                        let (Some(low), Some(mid), Some(eg)) = (ground(lx, ly), ground(mx, my), top(ex, ey)) else {
+                            continue;
+                        };
+                        let rise = (g - low) as f64 / m;
+                        if !(0.6..=2.5).contains(&rise) || ((mid - (g + low) / 2) as f64 / m).abs() > 0.3 || eg > g + vpm {
+                            continue;
+                        }
+                        let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eg as f64 + 1.7 * m);
+                        consider(-near - (rise - 1.5).abs(), eye, Vector3::new(x as f64 + 0.5, y as f64 + 0.5, g as f64));
+                    }
+                }
+                "cliff" | "stone" => {
                     for (ax, ay) in ways {
                         let (fx, fy) = (x + ax * 3 * vpm, y + ay * 3 * vpm);
                         let (ex, ey) = (x + (ax as f64 * away * m) as i64, y + (ay as f64 * away * m) as i64);
@@ -2626,7 +2656,17 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                         };
                         let drop = (g - foot) as f64 / m;
                         let face = foot + (1.5 * m) as i64;
-                        if drop < 3.0 || eye_ground > foot + vpm || !rocky(world.material_at(x, y, face)) || !worldgen::is_passable(world.material_at(x + ax, y + ay, face)) {
+                        let stony = |v: u8| rocky(v) && (kind == "cliff" || !matches!(v, SANDSTONE | LIMESTONE));
+                        if drop < 3.0 || eye_ground > foot + vpm || !stony(world.material_at(x, y, face)) || !worldgen::is_passable(world.material_at(x + ax, y + ay, face)) {
+                            continue;
+                        }
+                        // Out in the open, not down a crevice: nothing much higher than the eye's
+                        // feet 5 m behind it or to either side
+                        let open = [(ax, ay), (-ay, ax), (ay, -ax)].iter().all(|&(ox, oy)| {
+                            let (bx, by) = (ex + ox * 5 * vpm, ey + oy * 5 * vpm);
+                            inside(bx, by) && top(bx, by).is_some_and(|b| b <= eye_ground + 2 * vpm)
+                        });
+                        if !open || top(ex, ey).is_none_or(|t| t > eye_ground) {
                             continue;
                         }
                         let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eye_ground as f64 + 1.6 * m);
@@ -2645,7 +2685,7 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                     let Some(bottom) = (g + 1..=t).find(|&z| leafy(world.material_at(x, y, z))) else {
                         continue;
                     };
-                    if bottom < g + 3 * vpm || t < bottom + 3 * vpm {
+                    if bottom < g + 2 * vpm || t < bottom + 3 * vpm / 2 {
                         continue;
                     }
                     let crown = Vector3::new(x as f64 + 0.5, y as f64 + 0.5, (bottom + t) as f64 * 0.5);

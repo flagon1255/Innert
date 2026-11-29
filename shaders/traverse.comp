@@ -906,14 +906,14 @@ uvec2 rockMask(uvec3 g, uint open) {
         // stepped back a voxel carries on from its neighbors without a seam
         uint salt = hash(f + 0x5eedu);
         uvec2 c = uvec2(g[ua], g[va]);
-        vec4 n8 = faceNoise(c, 1u, salt);
-        vec4 n16 = faceNoise(c, 2u, salt + 1u);
-        vec4 n32 = faceNoise(c, 3u, salt + 2u);
+        vec4 n16 = faceNoise(c, 2u, salt);
+        vec4 n32 = faceNoise(c, 3u, salt + 1u);
+        vec4 n64 = faceNoise(c, 4u, salt + 2u);
         for (uint j = 0; j < 4; j++) {
             for (uint i = 0; i < 4; i++) {
                 vec2 s = vec2(i, j) + 0.5;
-                float lump = 0.55 * noiseAt(n16, c, 2u, s) + 0.45 * noiseAt(n8, c, 1u, s);
-                float crack = noiseAt(n32, c, 3u, s);
+                float lump = 0.6 * noiseAt(n32, c, 3u, s) + 0.4 * noiseAt(n16, c, 2u, s);
+                float crack = noiseAt(n64, c, 4u, s);
                 float depth;
                 if (a == 2u) {
                     depth = up ? 0.2 + 1.8 * lump : 0.5 + 3.0 * lump;
@@ -921,10 +921,10 @@ uvec2 rockMask(uvec3 g, uint open) {
                     // Layers of the rock about ten sub-voxels high, the same all round it, their
                     // edges wandering a little, each standing out or in by a step or two
                     float z = a == 0u ? float(c.y * 4u + j) : float(c.x * 4u + i);
-                    uint layer = uint((z + 8.0 * crack) / 10.0);
-                    depth = 0.3 + 3.0 * lump * lump + float(hash(layer * 0x9e3779b9u ^ (g.x >> 5) * 73856093u ^ (g.y >> 5) * 19349663u) % 3u) * 1.2;
+                    uint layer = uint((z + 10.0 * crack) / 12.0);
+                    depth = 0.3 + 3.4 * lump * lump + float(hash(layer * 0x9e3779b9u ^ (g.x >> 5) * 73856093u ^ (g.y >> 5) * 19349663u) % 3u) * 1.3;
                 }
-                if (abs(crack - 0.5) < 0.025)
+                if (abs(crack - 0.5) < 0.018)
                 depth = 7.5;
                 int cut = clamp(int(depth) - int(k) * 4, 0, 4);
                 for (int l = 0; l < cut; l++) {
@@ -1119,9 +1119,17 @@ uint detailHit(uint cell, uvec3 coord, ivec3 shift, vec3 origin, vec3 dir, vec3 
     uvec2 mask;
     uint open = 0u;
     vec4 corners = vec4(1);
+    // Ground under smoothed ground, seen down through that, lit as the top of the voxel over it
+    bool under = false;
     if (ground) {
-        if (!groundMask(ivec3(coord), cell, mask, corners, open))
-        return 1u;
+        if (!groundMask(ivec3(coord), cell, mask, corners, open)) {
+            ivec3 from = ivec3(coord);
+            from[axis] -= int(sgn_dir[axis]);
+            const ivec3 up = ivec3(0, 0, 1);
+            if (!solidNear(from, ivec3(coord) >> 3, cell) || solidNear(ivec3(coord) + 2 * up, ivec3(coord) >> 3, cell))
+            return 1u;
+            under = true;
+        }
     } else if (leaf) {
         mask = leafMask(g);
     } else {
@@ -1164,6 +1172,10 @@ uint detailHit(uint cell, uvec3 coord, ivec3 shift, vec3 origin, vec3 dir, vec3 
     // as one slope with it
     if (ground && ((open >> 10) & 3u) == 0u)
     face = 5u;
+    if (under) {
+        face = 5u;
+        deeper = 1u;
+    }
     // How many of the sub-voxels round the air in front of the hit face shade it
     ivec3 front = sub + n;
     ivec3 du = ivec3(0);
@@ -3368,7 +3380,10 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         vec3 new_still, new_moving;
         // Sub-voxels face every way, so the sun's looked for whichever way the face they're lit as does
         bool detailed = fine != 0u;
-        directLight(face, normal, fresh && (sunOn(normal, 1) > 0 || detailed), towards, fresh && leaf && (sunBehind(hit) || detailed), voxelPoint(hit, 0.5 + towards * 0.9),
+        // Smoothed ground looks for the sun from a voxel over its face, so the steps it's smoothed
+        // over don't shade it in steps
+        bool smoothed = hit.level == MAIN && hit.normal.z > 0.5 && detailGround(material) && ((fine & FINE_GROUND) != 0u || (!detailed && (pc.flags & FLAG_SMOOTH_GROUND) != 0u));
+        directLight(smoothed ? face + vec3(0, 0, 1) : face, normal, fresh && (sunOn(normal, 1) > 0 || detailed), towards, fresh && leaf && (sunBehind(hit) || detailed), voxelPoint(hit, 0.5 + towards * 0.9),
             fresh ? ALL_LIGHTS : MOVING_LIGHTS, new_reaches, new_through, new_still, new_moving);
         if (cached) {
             if (fresh)
@@ -3385,6 +3400,15 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         }
 
         vec3 albedo = realmAlbedo(hit, material);
+        // view.detail.z & 4 shows what's drawn how: sub-voxels of rock red, leaves green, ground
+        // blue, ground seen through smoothed ground magenta, whole voxels grey
+        if ((uint(view.detail.z) & 4u) != 0u) {
+            g_dynamic = true;
+            vec3 tag = !detailed ? vec3(0.3) : ((fine & FINE_LEAF) != 0u ? vec3(0.1, 0.8, 0.1)
+                : ((fine & FINE_GROUND) != 0u ? ((fine & (1u << 12)) != 0u ? vec3(0.9, 0.1, 0.9) : vec3(0.1, 0.3, 0.9)) : vec3(0.9, 0.2, 0.1)));
+            guide = vec4(1, 1, 1, 7);
+            return tag * (0.5 + 0.5 * max(dot(detailed ? vec3(faceStep((fine >> 6) & 7u)) : hit.normal, normalize(vec3(0.3, 0.5, 0.8))), 0.0));
+        }
         // A sub-voxel: the sun on its own face, kept off it by the sub-voxels round it, shaded by
         // them and by how deep down a crack it is, and a shade of its own
         vec3 fine_normal = normal;
@@ -3396,19 +3420,21 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             float shining = cached ? reaches : new_reaches;
             bool ground = (fine & FINE_GROUND) != 0u;
             bool rock = (fine & (FINE_LEAF | FINE_GROUND)) == 0u;
-            // The smoothed ground by its slope where the sub-voxel is, a little by its own face
+            // The smoothed ground mostly by the way the ground faces round about, as the whole voxels
+            // are lit, a little by its slope where the sub-voxel is: by its slope alone, steps a few
+            // voxels wide would still show as bands where it's steeper
             if (ground) {
                 vec2 f = (vec2(sub.xy) + 0.5) * 0.25;
                 vec4 h = g_ground;
                 vec2 slope = vec2(mix(h.y - h.x, h.w - h.z, f.y), mix(h.z - h.x, h.w - h.y, f.x));
-                fine_normal = normalize(normalize(vec3(-slope, 1.0)) + 0.2 * vec3(faceStep(fine_face)));
+                fine_normal = normalize(normal + 0.3 * normalize(vec3(-slope, 1.0)));
             }
             sun = sunOn(fine_normal, shining);
             // view.detail.z & 1 leaves the fine shadows out, for measuring what they cost
             if (rock && sun > 0 && shadows && (uint(view.detail.z) & 1u) == 0u)
             sun *= fineShadow(fine_voxel, sub, fine_face, sunPoint(vec2(random(seed), random(seed))), (fine & FINE_HALVED) != 0u);
             float depth = float((fine >> 16) & 7u);
-            ao *= 1.0 - 0.08 * float((fine >> 13) & 7u) - 0.04 * depth;
+            ao *= 1.0 - (ground ? 0.03 : 0.08) * float((fine >> 13) & 7u) - 0.04 * depth;
             uvec3 g = landscapeCoord(MAIN, uvec3(fine_voxel)) * 4u + uvec3(sub);
             float shade = float(hash(g) & 255u) / 255.0;
             if (rock) {
