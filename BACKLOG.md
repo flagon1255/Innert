@@ -33,6 +33,13 @@ Waiting for go (2026-11-29, "To backlog"):
     (≈6 GB of voxels, past a GTX 960 and the RTX 4050). Prototype first, the user judges look and
     cost before it goes wider.
 
+25. **Grass easier on the eyes** (2026-11-29, "grass, would it be possible to make it less noisy for
+    eyes?"). Waiting for go. The tufts flicker and speckle, worst at a distance and when moving.
+    Ideas to try and compare on screenshots: calmer colour variation (fewer bright and dark
+    single-voxel blades), tufts thinning and blending into the ground colour with distance, less
+    sway or flicker in the far grass, steadier temporal accumulation on grass so it doesn't shimmer;
+    keep the near grass lively. Check FPS, which should only improve.
+
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
 
