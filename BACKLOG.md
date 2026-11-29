@@ -6,7 +6,21 @@ the commit it landed in.
 
 ## Queued
 
-Nothing queued (2026-11-29). Still owed: a quiet-machine frame-time A/B of everything merged since
+Waiting for go (2026-11-29, "To backlog"):
+
+20. **Wind very soft** (2026-11-29, "Wind sounds must be very soft"). The ambient wind
+    (Sound::Wind, a looping bed in audio.rs) turned well down, so it's barely there.
+
+21. **Headshots are critical hits** (2026-11-29, "make headshots do critical"). A shot or blow
+    landing on a creature's head counts as a critical (its weapon's critDamage), with the crit's
+    look and sound; needs a head region per creature.
+
+22. **Hitboxes that miss: a skeleton's head shot through** (2026-11-29, "also check some coliision
+    boxesfor npc, i shot a skeelton to head, and i passed thorugh"). Check projectile and blow hit
+    tests against every NPC kind's drawn shape (heads, limbs, tall or thin ones like skeletons):
+    today hits test a sphere at body().1 round center(), which can miss heads. Pairs with 21.
+
+Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
 
 ## Loose ends (found along the way, not yet asked for)
