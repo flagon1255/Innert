@@ -42,6 +42,11 @@ Waiting for go (2026-11-29, "To backlog"):
     - And the wind gusts (2026-11-29, "also the wind gusts"): the gusts that sweep through the grass
       and leaves gentler and slower, fewer and softer waves, so they don't flicker across the view.
       (The gust *sound* is item 20, the wind very soft.)
+    - The real complaint (2026-11-29, "Grass just wirping, trees too"): the wind sway makes grass
+      *and* trees look like they're warping, the voxels sliding and bending as the gusts pass.
+      Make the sway subtle and coherent (whole tufts and branches leaning a little, no rippling
+      distortion through the voxels), much less of it in the distance, and check the "Wind in
+      the Leaves" setting's default; consider off, or a gentle mode, by default.
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
