@@ -32,6 +32,11 @@ Waiting for go (2026-11-29, "To backlog"):
     and noise, fading out with distance, off on Low. The whole world at 32 per metre was ruled out
     (≈6 GB of voxels, past a GTX 960 and the RTX 4050). Prototype first, the user judges look and
     cost before it goes wider.
+    - Rounder ground (2026-11-29, "But ground is a lot more rounder", "I mean in the screenshot,the
+      ground is not so blocky, its round more", "in pictures"): near the camera the ground's
+      sub-voxels follow a smoothed surface, so steps become slopes; everywhere, smooth shading
+      normals from the neighbourhood so terraces don't band (built blocks stay crisp). Added to the
+      `finedetail` prototype.
 
 25. **Grass easier on the eyes** (2026-11-29, "grass, would it be possible to make it less noisy for
     eyes?"). Waiting for go. The tufts flicker and speckle, worst at a distance and when moving.
