@@ -84,6 +84,21 @@ pub struct Settings {
     /// from their pieces, moving smoothly, rather than drawn in their baked frames, see src\baked.rs:
     /// about a twentieth more of tracing a busy town square's rays at 40 meters
     pub live_npcs: u32,
+    /// Rock and leaves near the camera split into 4x4x4 sub-voxels, 64 to a meter, made up from
+    /// the voxels as rays come to them, see detailHit() in shaders\traverse.comp. Off in every preset
+    /// while it's a prototype, `--set fine_detail=on` or the settings to try it; never on in Low's.
+    pub fine_detail: bool,
+    /// Out to how far, in meters, voxels are split four ways each way, then two ways
+    pub detail_m: [f32; 2],
+    /// The sides of steps of ground a voxel high lit as their tops, so slopes aren't banded light and
+    /// dark, see shadeSurface() in shaders\traverse.comp: a lookup or two a pixel, cheap enough for
+    /// Low, but off in every preset while it's a prototype, `--set smooth_ground=on` to try it
+    pub smooth_ground: bool,
+}
+
+/// Whether a setting's value says on, as `--set fine_detail=on` does
+pub fn said_on(value: &str) -> bool {
+    matches!(value.trim(), "on" | "1" | "true")
 }
 
 impl Preset {
@@ -123,6 +138,10 @@ impl Preset {
             world_width_m: 224,
             voxels_per_meter: 16,
             live_npcs: crate::baked::LIVE_RANGE,
+            fine_detail: false,
+            // A sub-voxel's about a pixel across at 10 m at High's render scale, half of one at 20 m
+            detail_m: [16.0, 28.0],
+            smooth_ground: false,
         };
         match self {
             Preset::Low => Settings {
@@ -138,6 +157,8 @@ impl Preset {
                 flowing_water_m: 32.0,
                 // Only those near enough for their stepping to show
                 live_npcs: 18,
+                fine_detail: false,
+                detail_m: [0.0, 0.0],
                 ..high
             },
             Preset::Medium => Settings {
@@ -146,6 +167,7 @@ impl Preset {
                 fast_upscale: true,
                 flowing_water_m: 48.0,
                 live_npcs: 28,
+                detail_m: [12.0, 22.0],
                 ..high
             },
             Preset::High => high,
@@ -340,6 +362,23 @@ mod tests {
         assert_eq!(suited("Searchlight GPU", 0x1234, true, 8 * GB), Preset::Low);
         // However fast, without the memory for more
         assert_eq!(suited("NVIDIA GeForce RTX 3080", 0x10de, true, 4 * GB), Preset::Medium);
+    }
+
+    /// Fine detail is a prototype: off in every preset until it's been seen, and Low has no range
+    /// for it at all, so even turned on it splits nothing there
+    #[test]
+    fn fine_detail_is_off_by_default() {
+        for p in Preset::ALL {
+            assert!(!p.settings().fine_detail, "{}", p.name());
+            assert!(!p.settings().smooth_ground, "{}", p.name());
+        }
+        assert_eq!(Preset::Low.settings().detail_m, [0.0, 0.0]);
+        for p in [Preset::Medium, Preset::High, Preset::Ultra] {
+            let [full, half] = p.settings().detail_m;
+            assert!(full > 0.0 && half > full && half <= 32.0, "{}", p.name());
+        }
+        assert!(said_on("on") && said_on("1") && said_on("true"));
+        assert!(!said_on("off") && !said_on("0") && !said_on(""));
     }
 
     #[test]
