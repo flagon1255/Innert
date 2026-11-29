@@ -39,6 +39,9 @@ Waiting for go (2026-11-29, "To backlog"):
     single-voxel blades), tufts thinning and blending into the ground colour with distance, less
     sway or flicker in the far grass, steadier temporal accumulation on grass so it doesn't shimmer;
     keep the near grass lively. Check FPS, which should only improve.
+    - And the wind gusts (2026-11-29, "also the wind gusts"): the gusts that sweep through the grass
+      and leaves gentler and slower, fewer and softer waves, so they don't flicker across the view.
+      (The gust *sound* is item 20, the wind very soft.)
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
