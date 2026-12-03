@@ -58,6 +58,19 @@ const float REFLECTION_REACH = 80.0;
 
 // How much sunlight thin leaves let through
 const float TRANSLUCENCY = 0.8;
+// Light in a crown, see throughLeaves() and leafScatter(). A crown's leaves aren't a wall: light
+// gets in between them and through them, less the deeper in, LEAF_DENSITY being how quickly (per
+// meter of leaves, so about 60 % is left a meter in and a quarter after three). Followed
+// through the leaves at most LEAF_REACH meters, and out of them once there's LEAF_GAP meters of air.
+const float LEAF_DENSITY = 0.5;
+const float LEAF_REACH = 3.0;
+const float LEAF_GAP = 0.4;
+// What of the sunlight that gets into a crown its leaves scatter onto each other, and of the sky's
+const float LEAF_SCATTER = 0.35;
+const float LEAF_SKY = 0.8;
+// The light through a crown is worked out again only on every this many times the light straight
+// on a face of leaves is, as it changes slowly and takes a walk through the leaves each way
+const uint LEAF_INTERVAL = 4;
 
 // Haze: how far along each ray it's gathered (in meters), at how many points, and how quickly
 // it thins out going up (meters for it to get e times thinner)
@@ -276,9 +289,9 @@ layout(set = 3, binding = 5) readonly buffer Lights {
 // stays right when the world moves on to another piece of it.
 // Then the light straight on the face, see cachedDirect(): the frame it was last worked out plus
 // one (0 for never), how much of the sun reaches it, the light from the flames and crystals that
-// stay put (red, green and blue), and for leaves how much sunlight comes through from behind. The
-// last five as floats. Last, the shape of the surface round the face, see packShape(), 0 for not
-// worked out yet.
+// stay put (red, green and blue), as floats, and for leaves how much of the sun and of the sky gets
+// into the crown as far as the face, two 16-bit fractions, see directLight(). Last, the shape of
+// the surface round the face, see packShape(), 0 for not worked out yet.
 layout(set = 3, binding = 6) buffer LightCache {
     uint cache[];
 };
@@ -763,6 +776,7 @@ bool g_sway = true;
 bool g_clear_leaves = true;
 const float LEAF_CLEAR = 1.1;
 bool isFoliage(uint material);
+vec3 leafScatter(vec3 normal, vec3 albedo, vec2 lit, float sun);
 
 // How far leaves and flowers at `p`, in voxels of the main world, are blown aside right now: a
 // voxel either way along x and y, or not at all. A wind blowing mostly along x rolls across the
@@ -2045,12 +2059,40 @@ bool sunBehind(Hit hit) {
     return dot(hit.normal, sun) < 0 && sun.z >= -0.02;
 }
 
-// How much sunlight reaches a leaf's other side, starting just past it, `towards` being the way
-// to the sun
-float leafThrough(Hit hit, vec3 towards) {
-    if ((pc.flags & FLAG_SHADOWS) == 0)
-    return 1;
-    return sunReaches(voxelPoint(hit, 0.5 + towards * 0.9), towards) ? 1 : 0;
+// How much of the light going `d` from `from`, in voxels of the main world, gets through the
+// leaves there: it's walked a voxel at a time through them, each voxel of leaves letting through
+// as much as LEAF_DENSITY says, anything else stopping it all, till it's out in the air (LEAF_GAP
+// meters of it), as far as LEAF_REACH or till next to nothing's left. `end` is where it got to,
+// to look on from there for anything else in the way. Only the voxels themselves, no skipping
+// through empty bricks: it's for faces of leaves, a few meters at most, and kept with their light.
+float throughLeaves(vec3 from, vec3 d, out vec3 end) {
+    float vpm = float(max(pc.world_size.w, 1u));
+    float keep = exp(-LEAF_DENSITY / vpm);
+    int steps = int(LEAF_REACH * vpm);
+    int gap = int(LEAF_GAP * vpm);
+    float kept = 1;
+    int air = 0;
+    vec3 p = from;
+    for (int i = 0; i < steps && air < gap; i++) {
+        ivec3 c = ivec3(floor(p));
+        if (isSolid(MAIN, c)) {
+            if (!isFoliage(materialAt(MAIN, uvec3(c)))) {
+                kept = 0;
+                break;
+            }
+            kept *= keep;
+            air = 0;
+            if (kept < 0.03) {
+                kept = 0;
+                break;
+            }
+        } else {
+            air++;
+        }
+        p += d;
+    }
+    end = p;
+    return kept;
 }
 
 // A light with a negative color is a glow hanging in the air of a fallen city rather than a flame
@@ -2108,13 +2150,15 @@ const uint NO_LIGHTS = 3;
 // All the light straight on a point of a surface, with every shadow ray it takes traced through
 // the one call to trace() in its loop, so the shader holds one copy of it here rather than one for
 // every kind of light. If `want_sun`, how much of the sun reaches it towards `towards` (0 or 1,
-// the cosine left out), if `want_through`, the same for sunlight getting through a leaf from
-// behind, starting at `through_from`, and the light from the flames, crystals and spells around
-// it (see localLight()), `which` of them, those that stay put and those that move apart.
+// the cosine left out); if `want_through`, for a face of leaves, how much of the sun gets into the
+// crown as far as the leaf, through the leaves between, starting at `through_from` just past the
+// leaf's voxel towards the sun (x), and how much of the sky through those over it (y), see
+// throughLeaves(); and the light from the flames, crystals and spells around it (see
+// localLight()), `which` of them, those that stay put and those that move apart.
 void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool want_through, vec3 through_from, uint which,
-                 out float reaches, out float through, out vec3 still, out vec3 moving) {
+                 out float reaches, out vec2 through, out vec3 still, out vec3 moving) {
     reaches = 0;
-    through = 0;
+    through = vec2(0);
     still = vec3(0);
     moving = vec3(0);
     bool shadows = (pc.flags & FLAG_SHADOWS) != 0;
@@ -2138,10 +2182,21 @@ void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool wa
             if (!want_through)
             continue;
             if (!shadows) {
-                through = 1;
+                through = vec2(1);
                 continue;
             }
-            o = through_from;
+            // The sky's looked for up through the leaves, leaning a different way round each time,
+            // so blended together they give how much of it gets in from all round overhead
+            vec3 end;
+            float a = 6.28318530718 * float(hash(floatBitsToUint(through_from.x) ^ hash(floatBitsToUint(through_from.y) ^ pc.frame)) & 1023u) / 1024.0;
+            vec3 up = normalize(vec3(0.8 * cos(a), 0.8 * sin(a), 1));
+            through.y = throughLeaves(through_from - towards * 0.9 + up * 0.9, up, end);
+            through.x = throughLeaves(through_from, towards, end);
+            // Stopped in the leaves or by wood, or still in the leaves as far as they're followed:
+            // nothing more to look for
+            if (through.x <= 0 || isSolid(MAIN, ivec3(floor(end))))
+            continue;
+            o = end;
         } else {
             Light light = lights[q];
             is_moving = light.color.w > 0.5;
@@ -2191,7 +2246,7 @@ void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool wa
         if (q == -2)
         reaches = blocked ? 0 : 1;
         else if (q == -1)
-        through = blocked ? 0 : 1;
+        through.x = blocked ? 0 : through.x;
         else if (!blocked) {
             if (is_moving)
             moving += lit;
@@ -2718,16 +2773,16 @@ float halton(uint i, uint base);
 // This is in two halves, so the shadow rays between them can go along with the others a pixel
 // traces, see directLight(). The first reads what's kept, and says whether this pixel is to work
 // it out again now and towards which point on the sun; `last` is for the second half.
-bool cachedDirectBegin(uint e, uint interval, out uint last, out float sun, out vec3 still, out float through, out vec3 towards) {
+bool cachedDirectBegin(uint e, uint interval, out uint last, out float sun, out vec3 still, out vec2 through, out vec3 towards) {
     sun = 0;
     still = vec3(0);
-    through = 0;
+    through = vec2(0);
     towards = pc.sun_direction.xyz;
     last = cache[e + 6];
     if (last != 0) {
         sun = uintBitsToFloat(cache[e + 7]);
         still = uintBitsToFloat(uvec3(cache[e + 8], cache[e + 9], cache[e + 10]));
-        through = uintBitsToFloat(cache[e + 11]);
+        through = unpackUnorm2x16(cache[e + 11]);
         // Only the pixel that gets to mark it done works it out again
         if (pc.frame + 1 - last < interval || atomicCompSwap(cache[e + 6], last, pc.frame + 1) != last)
         return false;
@@ -2740,8 +2795,8 @@ bool cachedDirectBegin(uint e, uint interval, out uint last, out float sun, out 
 }
 
 // The second half: blends what was just worked out, `reaches`, `light` from the lights that stay
-// put and `shining` through a leaf, into what's kept, and keeps it
-void cachedDirectEnd(uint e, uint last, float reaches, vec3 light, float shining, inout float sun, inout vec3 still, inout float through) {
+// put and `shining` into a crown of leaves, see directLight(), into what's kept, and keeps it
+void cachedDirectEnd(uint e, uint last, float reaches, vec3 light, vec2 shining, inout float sun, inout vec3 still, inout vec2 through) {
     float blend = last == 0 ? 1 : DIRECT_BLEND;
     sun = mix(sun, reaches, blend);
     still = mix(still, light, blend);
@@ -2750,7 +2805,7 @@ void cachedDirectEnd(uint e, uint last, float reaches, vec3 light, float shining
     cache[e + 8] = floatBitsToUint(still.r);
     cache[e + 9] = floatBitsToUint(still.g);
     cache[e + 10] = floatBitsToUint(still.b);
-    cache[e + 11] = floatBitsToUint(through);
+    cache[e + 11] = packUnorm2x16(through);
     if (last == 0) {
         // Marked done only once it's there to read
         memoryBarrierBuffer();
@@ -2815,7 +2870,12 @@ vec3 shadeSecondary(vec3 origin, vec3 dir, bool include_sun, float max_distance)
     vec3 direct;
     if (shadows && e != NO_ENTRY && cache[e + 6] != 0) {
         vec3 still = uintBitsToFloat(uvec3(cache[e + 8], cache[e + 9], cache[e + 10]));
-        direct = sunColor() * sunOn(hit.normal, uintBitsToFloat(cache[e + 7])) + still;
+        float sun = sunOn(hit.normal, uintBitsToFloat(cache[e + 7]));
+        direct = sunColor() * sun + still;
+        // Leaves with the light scattered about in their crown, so the light bounced off a crown's
+        // underside, and off its leaves onto each other, is as green as they look
+        if (hit.level == MAIN && isFoliage(material))
+        direct += leafScatter(hit.normal, vec3(1), unpackUnorm2x16(cache[e + 11]), sun);
     } else if (g_far_sun >= 0) {
         direct = sunColor() * sunOn(hit.normal, g_far_sun);
     } else {
@@ -2889,7 +2949,8 @@ vec3 shadeWater(vec3 dir, vec3 pos, vec3 normal, bool open_sea, Hit voxel, float
         bool is_bottom = (todo & 1u) != 0;
         todo &= todo - 1;
         Hit h = is_bottom ? hit : voxel;
-        float reaches, through;
+        float reaches;
+        vec2 through;
         vec3 still, moving;
         directLight(faceCenter(h), h.normal, sunOn(h.normal, 1) > 0, pc.sun_direction.xyz, false, vec3(0), ALL_LIGHTS, reaches, through, still, moving);
         vec3 light = sunColor() * sunOn(h.normal, reaches) + still + moving;
@@ -3177,7 +3238,8 @@ bool isFoliage(uint material) {
 }
 
 // Sunlight shining through a leaf from behind, brightest when looking towards the sun. `through`
-// is how much of it reaches the leaf's other side, see leafThrough().
+// is how much of it reaches the leaf's other side, through the leaves between it and the sun and
+// all, see throughLeaves(), so a leaf a layer or two into a crown still glows a little.
 vec3 leafTransmission(Hit hit, vec3 dir, vec3 albedo, float through) {
     if (!sunBehind(hit) || through <= 0)
     return vec3(0);
@@ -3186,6 +3248,17 @@ vec3 leafTransmission(Hit hit, vec3 dir, vec3 albedo, float through) {
     float towards_sun = pow(max(dot(dir, sun), 0), 4);
     // Light coming through is filtered by the leaf twice over, so it comes out more saturated
     return albedo * albedo * 2.5 * sunColor() * TRANSLUCENCY * (0.3 + 0.7 * behind) * (0.4 + 1.6 * towards_sun) * through;
+}
+
+// Light scattered about inside a crown by its leaves onto each other, onto a leaf whichever way it
+// faces: of the sunlight getting into the crown as far as it (`lit.x`), less where the sun's
+// straight on it already (`sun`), and of the sky over it (`lit.y`), more the more it faces down or
+// sideways, as the light bounced onto it from the leaves round it misses most of that. So the
+// underside of a crown is green rather than near black, and darker the deeper in.
+vec3 leafScatter(vec3 normal, vec3 albedo, vec2 lit, float sun) {
+    float up = pc.sun_direction.z >= -0.02 ? 1.0 : 0.0;
+    vec3 sky = ambientLight(vec3(0, 0, 1));
+    return albedo * (sunColor() * (lit.x * up * LEAF_SCATTER * (1.0 - 0.7 * sun)) + sky * (lit.y * LEAF_SKY * (0.6 - 0.4 * normal.z)));
 }
 
 // The sun map is an orthographic view of the world along the sunlight, from a plane outside it
@@ -3643,7 +3716,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         bool leaf = isFoliage(material);
         float sun;
         vec3 local;
-        float through = 0;
+        vec2 through = vec2(0);
         bool cached = shadows && e != NO_ENTRY;
         uint last = 0;
         float reaches = 0;
@@ -3686,7 +3759,8 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             terrain_bounce = cachedLight(e, kept);
         }
         // Spells and the like move too fast to keep their light, so theirs is worked out every frame
-        float new_reaches, new_through;
+        float new_reaches;
+        vec2 new_through;
         vec3 new_still, new_moving;
         // Sub-voxels face every way, so the sun's looked for whichever way the face they're lit as does
         bool detailed = fine != 0u;
@@ -3694,10 +3768,16 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         // over don't shade it in steps
         bool smoothed = (FINE || SMOOTH) && hit.level == MAIN && hit.normal.z > 0.5 && detailGround(material) && ((fine & FINE_GROUND) != 0u || (SMOOTH && !detailed && (pc.flags & FLAG_SMOOTH_GROUND) != 0u));
         g_leaf_light = FINE && (pc.flags & FLAG_DETAIL) != 0u;
-        directLight(smoothed ? face + vec3(0, 0, 1) : face, normal, fresh && (sunOn(normal, 1) > 0 || detailed), towards, fresh && leaf && (sunBehind(hit) || detailed), voxelPoint(hit, 0.5 + towards * 0.9),
+        // The light getting into the crown as far as a face of leaves, whichever way it faces, with
+        // the sun up: worked out when the face is new, and after that on only one in LEAF_INTERVAL
+        // of the times its light is, see throughLeaves()
+        bool into_crown = fresh && leaf && hit.level == MAIN && pc.sun_direction.z >= -0.02 && (!cached || last == 0u || hash(e ^ pc.frame) % LEAF_INTERVAL == 0u);
+        directLight(smoothed ? face + vec3(0, 0, 1) : face, normal, fresh && (sunOn(normal, 1) > 0 || detailed), towards, into_crown, voxelPoint(hit, 0.5 + towards * 0.9),
             fresh ? ALL_LIGHTS : MOVING_LIGHTS, new_reaches, new_through, new_still, new_moving);
         g_leaf_light = false;
         if (cached) {
+            if (fresh && !into_crown && leaf && pc.sun_direction.z >= -0.02)
+            new_through = through;
             if (fresh)
             cachedDirectEnd(e, last, new_reaches, new_still, new_through, reaches, still, through);
             // Smooth land: the sun and the bounce kept for this face blended with those of the faces
@@ -3807,7 +3887,8 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             Hit behind = hit;
             if (detailed)
             behind.normal = vec3(faceStep((fine >> 6) & 7u));
-            color += leafTransmission(behind, dir, albedo, through);
+            color += leafTransmission(behind, dir, albedo, through.x);
+            color += leafScatter(fine_normal, albedo, through, sun) * ao;
         }
         // The denoiser keeps sub-voxels facing different ways apart
         // and smooth land isn't kept apart face by face, so its light's smoothed across them
