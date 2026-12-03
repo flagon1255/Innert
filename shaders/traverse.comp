@@ -2524,9 +2524,12 @@ float rockNoise(vec3 p, uint seed) {
 // The colour of rock at `p`, in meters of the whole landscape, painted on rather than voxel by
 // voxel, so the grid doesn't show in it: its own colour run together with the warm grey-brown of
 // weathered rock, lighter and darker in blotches a few meters across and smaller ones over them,
-// streaks that wander along its layers, darker and browner down in its hollows (`open` 0 to 1, as
-// terrainAt() has it), and a green film of moss over what faces up where it's damp enough
-vec3 rockColor(vec3 albedo, uint material, vec3 p, vec3 n, float open) {
+// streaks that wander along its layers, a deeper umber down in its hollows (`open` 0 to 1, as
+// terrainAt() has it) and under its overhangs, and where it faces up near the open land (`under`
+// meters under the top of the ground there), earth gathered in its cracks and a green film of moss
+// where it's damp enough. Deep under the land, as on the floors of the hollows at the bottoms of
+// ravines, no moss nor earth, only paler grit: the moss there had made them nearly black.
+vec3 rockColor(vec3 albedo, uint material, vec3 p, vec3 n, float open, float under) {
     float big = rockNoise(p / 2.6, 11u);
     float mid = rockNoise(p / 0.8 + vec3(big * 2.0), 12u);
     float small = rockNoise(p / 0.25, 13u);
@@ -2535,21 +2538,31 @@ vec3 rockColor(vec3 albedo, uint material, vec3 p, vec3 n, float open) {
     bool sandy = material == 59u || material == 60u;
     bool dark = material == 94u;
     if (!sandy && !dark) {
-        // Run the grey, brown and clay layers into each other
-        vec3 warm = mix(vec3(0.15, 0.115, 0.085), vec3(0.235, 0.20, 0.165), big);
-        warm = mix(warm, vec3(0.25, 0.16, 0.09), smoothstep(0.62, 0.9, streak) * 0.7);
-        warm = mix(warm, vec3(0.20, 0.20, 0.195), smoothstep(0.55, 0.85, mid) * 0.5);
-        albedo = mix(albedo, warm, material == 92u ? 0.65 : 0.8);
+        // Run the grey, brown and clay layers into each other: rich browns from umber to a warm
+        // tan, rusty streaks, and here and there a cooler grey
+        vec3 warm = mix(vec3(0.115, 0.072, 0.04), vec3(0.225, 0.165, 0.11), big);
+        warm = mix(warm, vec3(0.2, 0.1, 0.045), smoothstep(0.62, 0.9, streak) * 0.75);
+        warm = mix(warm, vec3(0.19, 0.18, 0.165), smoothstep(0.62, 0.9, mid) * 0.35);
+        albedo = mix(albedo, warm, material == 92u ? 0.78 : 0.88);
     }
     float shade = 0.78 + 0.26 * big + 0.16 * mid + 0.06 * small + 0.08 * (streak - 0.5);
     albedo *= shade;
-    // Down in the hollows and clefts
-    albedo *= mix(vec3(0.68, 0.61, 0.55), vec3(1.0), smoothstep(0.15, 0.75, open));
-    // Moss on what faces up out in the open, in patches, not on sandstone nor in the frozen realm
+    // Down in the hollows and clefts, and under overhangs, darker and browner
+    float hollow = max(1.0 - smoothstep(0.15, 0.75, open), 0.7 * smoothstep(-0.2, -0.75, n.z));
+    albedo *= mix(vec3(1.0), vec3(0.62, 0.5, 0.4), hollow);
+    float up = smoothstep(0.45, 0.85, n.z);
+    float near_top = 1.0 - smoothstep(1.5, 3.5, under);
     if (!sandy && uint(view.realm.x) != REALM_ICE) {
-        float moss = smoothstep(0.45, 0.85, n.z) * smoothstep(0.35, 0.7, rockNoise(p / 1.7, 15u) + 0.15 * small) * smoothstep(0.3, 0.7, open);
-        albedo = mix(albedo, vec3(0.055, 0.085, 0.025) * (0.8 + 0.4 * mid), moss * 0.75);
+        // Earth in the cracks and hollows that face up, where smooth shading says how open it is
+        float earth = up * smoothstep(0.55, 0.2, open) * near_top;
+        albedo = mix(albedo, vec3(0.085, 0.05, 0.028) * (0.85 + 0.3 * mid), earth * 0.8);
+        // Moss on what faces up out in the open, in patches
+        float moss = up * smoothstep(0.35, 0.7, rockNoise(p / 1.7, 15u) + 0.15 * small) * smoothstep(0.3, 0.7, open) * near_top;
+        albedo = mix(albedo, vec3(0.06, 0.095, 0.028) * (0.8 + 0.4 * mid), moss * 0.7);
     }
+    // Pale grit on the floors deep under the land, about as light as the rock's own colours voxel by
+    // voxel, so the floors of the hollows at the bottoms of ravines are as light as they were
+    albedo = mix(albedo, vec3(0.5, 0.38, 0.22) * (0.85 + 0.3 * mid), up * (1.0 - near_top) * 0.9);
     return albedo;
 }
 
@@ -3544,6 +3557,28 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             hit.local_normal = hit.normal;
         }
     }
+    // And under an overhang, the underside of a step of rock a voxel or two out is lit as the side
+    // of the rock under it, which it's the next step of: undersides see neither the sun nor much of
+    // the sky, so each step showed as a dark dot, row on row of them up the overhang. The rock under
+    // it is looked for straight in from it each way, two in, then in on the slant.
+    if (SMOOTH && (pc.flags & FLAG_SMOOTH_GROUND) != 0u && fine == 0u && solid && hit.level == MAIN && hit.normal.z < -0.5 && flowingRock(material)) {
+        ivec3 below = ivec3(hit.coord) - ivec3(0, 0, 1);
+        for (uint k = 0u; k < 12u; k++) {
+            uint w = k & 3u;
+            ivec3 way = ivec3(w == 0u ? 1 : (w == 1u ? -1 : 0), w == 2u ? 1 : (w == 3u ? -1 : 0), 0);
+            // On the slant, in along this way and the next one round, lit as the side facing this
+            // way, which is open where the voxel on that side of it is air
+            ivec3 slant = ivec3(-way.y, way.x, 0);
+            ivec3 rock = k < 4u ? below - way : (k < 8u ? below - 2 * way : below - way - slant);
+            if (isSolid(MAIN, rock) && !isSolid(MAIN, rock + way)) {
+                hit.coord = uvec3(rock);
+                hit.axis = w < 2u ? 0u : 1u;
+                hit.normal = vec3(way);
+                hit.local_normal = hit.normal;
+                break;
+            }
+        }
+    }
     WaterHit water;
     bool wet = traceWater(origin, dir, solid ? hit.t : far, water);
 
@@ -3726,7 +3761,10 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         if (flowing) {
             float vpm = float(max(pc.world_size.w, 1u));
             vec3 p = (voxelPoint(hit, vec3(0)) + clamp(pos - voxelPoint(hit, vec3(0)), 0.0, 1.0) + vec3(pc.window.xy, 0)) / vpm;
-            albedo = rockColor(albedo, material, p, normal, open);
+            // How far under the top of the ground there it is, which the map of the grass keeps
+            float ground_top;
+            grassAt(ivec2(hit.coord.xy), ground_top);
+            albedo = rockColor(albedo, material, p, normal, open, ground_top > 0.0 ? (ground_top - pos.z) / vpm : 0.0);
         }
         // view.detail.z & 4 shows what's drawn how: sub-voxels of rock red, leaves green, ground
         // blue, ground seen through smoothed ground magenta, whole voxels grey
