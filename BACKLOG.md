@@ -6,7 +6,9 @@ the commit it landed in.
 
 ## Queued
 
-Waiting for go (2026-11-29, "To backlog"):
+All RUNNING (2026-12-03, "What can we do more", then "Do all"): 20, 21+22 and 26 for AVI, the
+main game; 23, 25 and 28 on the prototype branch `finedetail` only, each in a branch of its own
+made from it and folded back into it, never into AVI.
 
 20. **Wind very soft** (2026-11-29, "Wind sounds must be very soft"). The ambient wind
     (Sound::Wind, a looping bed in audio.rs) turned well down, so it's barely there.
@@ -70,6 +72,15 @@ Waiting for go (2026-11-29, "To backlog"):
     the same that we did current"): `rockshapes` is folded into `finedetail` when done. On
     `finedetail`, smooth ground and smooth light on rock and ground go on by default (fine detail near
     you stays an opt-in).
+
+28. **More toward the reference** (2026-12-03, "What can we do more", then "Do all"). On the
+    `finedetail` prototype branch, each part in its own branch made from it:
+    - Leaves: light glowing through them, sky light under crowns instead of dark undersides,
+      fuller, brighter crowns in leaf-shaped clusters, some hanging branches.
+    - Rock, round two: deeper brown in shade, moss and dirt on ledges and tops, gentle rocky hills
+      reshaped too, no dotted pattern under overhangs.
+    - Sharpness on High and Ultra (higher render scale, better upscale and sharpening) and the fine
+      detail near you made cheaper (≈half its 2–6 ms), so it can be on for High.
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
