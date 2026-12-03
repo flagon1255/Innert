@@ -22,6 +22,7 @@ use std::sync::OnceLock;
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 
+use crate::animals::hitbox::Capsule;
 use crate::animals::{self, Animal, AnimalInstance, Look, MODEL_RES, MOVING, Model, Part, ball, ellipsoid, limb, voxelize};
 use crate::bosses::{Boss, Deed};
 use crate::player::WaterLevel;
@@ -443,7 +444,7 @@ fn reach_to(hind: bool, x: f64, z: f64) -> (f64, f64) {
 }
 
 /// The pieces each dragon is made of, its models in this order, see model_of()
-const PIECES: usize = 18;
+pub(crate) const PIECES: usize = 18;
 /// What's drawn of a dragon, each piece where it is: torso, three pieces of neck, head, jaw, four
 /// of tail, the left wing's inner and outer, the right's, then the thighs and shins of the hind
 /// legs left and right and the fore legs
@@ -2203,7 +2204,27 @@ impl Dragon {
         };
         self.focus = best.map_or_else(nearest, |(_, p)| p);
     }
+
+    /// What a shot or a blow can strike on it as it's drawn, in voxels, into `out`, see
+    /// animals::hitbox: each of its limbs as limbs() has them, a little wider for its scales,
+    /// horns and spines, its head marked. Nothing till it's been put where it is.
+    pub fn hull(&self, vpm: f64, out: &mut Vec<Capsule>) {
+        if !self.placed {
+            return;
+        }
+        let sp = spec(self.look);
+        let head = 1 + sp.necks;
+        for (k, (a, b, thick)) in limbs(&sp, &self.bones, vpm).into_iter().enumerate() {
+            out.push(Capsule::new(a, b, (thick * HULL_WIDER + HULL_SPARE * sp.s) * vpm, k == head));
+        }
+    }
 }
+
+/// How much wider what a shot or a blow strikes on a dragon is than the thickness of its limbs
+/// that limbs() gives, and how much more at its size, in meters, for what grows on it, see
+/// Dragon::hull()
+const HULL_WIDER: f64 = 1.1;
+const HULL_SPARE: f64 = 0.04;
 
 /// Whether a dragon that's been killed is still falling out of the sky, or crumpling and lying
 /// where it fell, so it's not to be taken away yet, see Game::reap()

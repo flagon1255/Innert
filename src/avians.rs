@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 
+use crate::animals::hitbox::Capsule;
 use crate::animals::{self, Animal, AnimalInstance, Look, MODEL_RES, MOVING, Model, Part, ball, ellipsoid, limb, voxelize};
 use crate::bosses::{Boss, Deed};
 use crate::gargoyles;
@@ -407,7 +408,7 @@ pub(crate) fn stand_height(sp: &Spec) -> f64 {
 /// The pieces each kind is made of, its models in this order, see model_of(): torso, head, lower
 /// jaw, tail, the left wing's inner and outer and the right's from 4 on, a thigh, a shin, an
 /// upper arm, a forearm, and a gargoyle's head with its eyes gone to stone, as a statue's
-const PIECES: usize = 13;
+pub(crate) const PIECES: usize = 13;
 pub(crate) const M_TORSO: usize = 0;
 pub(crate) const M_HEAD: usize = 1;
 pub(crate) const M_JAW: usize = 2;
@@ -1836,7 +1837,25 @@ impl Flier {
         };
         self.focus = best.map_or_else(nearest, |(_, p)| p);
     }
+
+    /// What a shot or a blow can strike on it as it's drawn, in voxels, into `out`, see
+    /// animals::hitbox: each of its limbs as limbs() has them, a little wider for its feathers or
+    /// its stone, its head marked. Nothing till it's been put where it is, or once it's rubble.
+    pub fn hull(&self, vpm: f64, out: &mut Vec<Capsule>) {
+        if !self.placed || self.rubble.is_some() {
+            return;
+        }
+        let sp = spec(self.look);
+        for (k, (a, b, thick)) in limbs(&sp, &self.bones, vpm).into_iter().enumerate() {
+            out.push(Capsule::new(a, b, (thick * HULL_WIDER + HULL_SPARE * sp.s) * vpm, k == 1));
+        }
+    }
 }
+
+/// How much wider what a shot or a blow strikes on an avian or a gargoyle is than the thickness of
+/// its limbs that limbs() gives, and how much more at its size, in meters, see Flier::hull()
+const HULL_WIDER: f64 = 1.1;
+const HULL_SPARE: f64 = 0.04;
 
 /// Whether one that's been killed is still falling out of the sky, lying where it fell, or
 /// breaking up in pieces, so it's not to be taken away yet, see Game::reap()

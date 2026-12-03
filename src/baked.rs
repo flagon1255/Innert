@@ -273,6 +273,35 @@ fn build_name(b: Build) -> &'static str {
     }
 }
 
+/// The bones of the head of `look`, baked from pieces, where a shot or a blow lands as a headshot,
+/// see animals::hitbox: its skull, with a wolf's muzzle and jaw and a lurker's jaws, and for a
+/// spider, whose head is the front of its body, that, with its eyes and fangs on it
+pub(crate) fn head_bones(look: Look) -> &'static [u8] {
+    match build_of(look) {
+        Build::Beast => &[beast::HEAD],
+        Build::Wolf => &[wolf::HEAD, wolf::MUZZLE, wolf::JAW],
+        Build::Undead => &[undead::HEAD],
+        Build::Spider => &[spider::BODY],
+        Build::Bloater => &[bloater::HEAD],
+        Build::Ghoul => &[ghoul::HEAD],
+        Build::Burrower => &[burrower::HEAD],
+        Build::Wraith => &[wraith::HEAD],
+        Build::Lurker => &[lurker::HEAD, lurker::JAW, lurker::MOUTH],
+        Build::Gloomwing => &[gloomwing::HEAD],
+        Build::Villager | Build::Keeper => &[villager::HEAD],
+    }
+}
+
+/// The bones of what `look`, baked from pieces, holds rather than is: a blade, a bow and its
+/// string, a crossbow and its bolt, which a shot or a blow passes by rather than strikes, see
+/// animals::hitbox. A shield's part of it, as it takes blows on it.
+pub(crate) fn held_bones(look: Look) -> &'static [u8] {
+    match build_of(look) {
+        Build::Undead => &[undead::HELD, undead::STRING, undead::DRAWN, undead::BOLT],
+        _ => &[],
+    }
+}
+
 /// What `look`'s animation files are kept under, assets\anims\<id>, as "undead/armored_skeleton"
 pub fn id_of(look: Look) -> String {
     format!("{}/{}", build_name(build_of(look)), crate::assets::snake(&format!("{look:?}")))

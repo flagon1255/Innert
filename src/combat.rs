@@ -2391,6 +2391,39 @@ fn ichor(look: Look) -> (usize, Option<u8>) {
     }
 }
 
+/// How many times as hard a critical hit is with `profile`: its weapon's crit damage, or for one
+/// whose parts give it none, as much as a weapon's crit damage starts at
+fn crit_times(profile: &Profile) -> f64 {
+    match profile.stat("critDamage") {
+        k if k > 0.0 => k.max(1.0),
+        _ => BASE_CRIT,
+    }
+}
+
+/// How many times as hard a weapon's critical hits are before its parts add to it, see
+/// weapons::Weapon::forging()
+const BASE_CRIT: f64 = 1.5;
+
+/// How much further out from what a creature's drawn as an arrow, a bolt or a ball strikes it, and
+/// a spell, in meters, for how thick they are, see animals::hitbox
+const SHOT_PAD: f64 = 0.08;
+const SPELL_PAD: f64 = 0.15;
+/// How much further a beam strikes, and a whip's crack, in meters
+const BEAM_PAD: f64 = 0.1;
+
+/// How far from the line of the crosshair a blow in hand still lands on the head it's aimed at, in
+/// meters, and how much further than its reach, so a blow at a head just past the tip of a blade
+/// still counts
+const HEAD_AIM: f64 = 0.05;
+const HEAD_REACH: f64 = 0.3;
+
+/// How near a blow in hand lands on what's right up against the player, in meters, whichever way
+/// it's swung
+const CLOSE_BLOW: f64 = 0.5;
+
+/// How far round itself a weapon thrown spinning strikes what it passes, in meters
+const THROWN_REACH: f64 = 1.1;
+
 /// How far from `a` to `b`, 0-1, the line first comes within `radius` of `center`
 fn sphere_hit(a: Vector3<f64>, b: Vector3<f64>, center: Vector3<f64>, radius: f64) -> Option<f64> {
     let d = b - a;
@@ -6775,10 +6808,12 @@ impl Combat {
         let vpm = arena.view.vpm;
         let mut end = 1.0;
         let mut hit = None;
+        let mut head = false;
         for (i, a) in arena.animals.iter().enumerate().filter(|(_, a)| a.health > 0.0 && !a.look.is_pet()) {
-            if let Some(t) = sphere_hit(from, to, a.center(vpm as u32), a.body().1 * vpm).filter(|&t| t < end) {
+            if let Some((t, on_head)) = a.struck_along(from, to, BEAM_PAD * vpm, vpm).filter(|&(t, _)| t < end) {
                 end = t;
                 hit = Some(i);
+                head = on_head;
             }
         }
         let end = from + (to - from) * end;
@@ -6813,8 +6848,8 @@ impl Combat {
         }
         self.beam_tick += BEAM_TICK;
         if let Some(i) = hit {
-            let crit = self.roll_crit(profile);
-            let damage = dps * BEAM_TICK * if crit { profile.stat("critDamage") } else { 1.0 };
+            let crit = self.roll_crit(profile) || head;
+            let damage = dps * BEAM_TICK * if crit { crit_times(profile) } else { 1.0 };
             self.element_hit(end, profile.element, 0.6);
             self.strike(arena, profile, i, Blow { damage, crit, heavy: false, from, depth: 0, element: profile.element });
             self.heal += damage * drain;
@@ -6872,7 +6907,7 @@ impl Combat {
         let mut target = self.aim(arena);
         let range = weapon.profile.stat("range").max(6.0);
         let spot = self.spot_from(arena, target, range);
-        let on_animal = arena.animals.iter().any(|a| a.health > 0.0 && (a.center(vpm as u32) - target).norm() < (a.body().1 + 0.3) * vpm);
+        let on_animal = arena.animals.iter().any(|a| a.health > 0.0 && a.within(target, 0.3 * vpm, vpm));
         if (target - from).norm() > range * vpm || (!on_animal && (spot - target).norm() > 0.6 * vpm) {
             target = spot;
         }
@@ -8411,7 +8446,7 @@ impl Combat {
                     let mut end = solid_along(arena.world, from, to).unwrap_or(1.0);
                     let mut struck = None;
                     for (i, a) in arena.animals.iter().enumerate().filter(|(_, a)| a.health > 0.0 && !a.look.is_pet()) {
-                        if let Some(t) = sphere_hit(from, to, a.center(vpm as u32), a.body().1 * vpm).filter(|&t| t < end) {
+                        if let Some((t, _)) = a.struck_along(from, to, BEAM_PAD * vpm, vpm).filter(|&(t, _)| t < end) {
                             end = t;
                             struck = Some(i);
                         }
@@ -8549,13 +8584,13 @@ impl Combat {
             let caught: Vec<usize> = (0..arena.animals.len())
                 .filter(|&i| {
                     let a = &arena.animals[i];
-                    a.health > 0.0 && !a.look.is_pet() && !t.hit.contains(&a.id) && (a.center(vpm as u32) - t.position).norm() < (1.3 + a.body().1) * vpm
+                    a.health > 0.0 && !a.look.is_pet() && !t.hit.contains(&a.id) && a.within(t.position, THROWN_REACH * vpm, vpm)
                 })
                 .collect();
             let profile = t.profile.clone();
             for i in caught {
                 t.hit.push(arena.animals[i].id);
-                let at = arena.animals[i].center(vpm as u32);
+                let at = arena.animals[i].hull(vpm).nearest(t.position).map_or_else(|| arena.animals[i].center(vpm as u32), |(at, ..)| at);
                 self.element_hit(at, profile.element, 1.2);
                 self.sparks(at, 6, 3.0, Element::look(None), 0.8, 0.3);
                 self.cues.push(Cue::at(Sound::Hit, at, 0.8));
@@ -11767,12 +11802,25 @@ impl Combat {
         let far = view.eye + forward * AIM_RANGE * view.vpm;
         let mut t = solid_along(arena.world, view.eye, far).unwrap_or(1.0);
         for animal in arena.animals.iter().filter(|a| a.health > 0.0) {
-            let radius = animal.body().1 * view.vpm;
-            if let Some(hit) = sphere_hit(view.eye, far, animal.center(view.vpm as u32), radius) {
+            if let Some((hit, _)) = animal.struck_along(view.eye, far, 0.0, view.vpm) {
                 t = t.min(hit);
             }
         }
         view.eye + (far - view.eye) * t
+    }
+
+    /// Of `targets`, by index, the one whose head the crosshair's on, within `reach` voxels and a
+    /// little further, with nothing of the others in front of it: a blow in hand landing on it is
+    /// a headshot
+    fn aimed_head(arena: &Arena, targets: &[(f64, usize)], reach: f64) -> Option<usize> {
+        let view = arena.view;
+        let far = view.eye + view.forward() * (reach + HEAD_REACH * view.vpm);
+        targets
+            .iter()
+            .filter_map(|&(_, i)| arena.animals[i].struck_along(view.eye, far, HEAD_AIM * view.vpm, view.vpm).map(|(t, head)| (t, head, i)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|&(_, head, _)| head)
+            .map(|(.., i)| i)
     }
 
     fn roll_crit(&mut self, profile: &Profile) -> bool {
@@ -11813,21 +11861,27 @@ impl Combat {
             (profile.cone + if heavy { 0.15 } else { 0.0 }).min(0.95)
         };
         let forward = view.forward();
+        // Each struck where it's drawn nearest the line of the swing, see animals::hitbox
+        let mut landing = Vec::new();
         let mut targets: Vec<(f64, usize)> = arena
             .animals
             .iter()
             .enumerate()
             .filter(|(_, a)| a.health > 0.0 && !a.look.is_pet())
             .filter_map(|(i, a)| {
-                let to = a.center(vpm as u32) - view.eye;
-                let body = a.body().1 * vpm;
-                let d = to.norm();
-                (d < reach + body && (to.dot(&forward) > cone * d || d < body * 1.5)).then_some((d, i))
+                let (at, d, _, _) = a.hull(vpm).swung_at(view.eye, forward, reach)?;
+                let to = at - view.eye;
+                let hit = d < reach && (to.dot(&forward) > cone * d || d < CLOSE_BLOW * vpm);
+                hit.then(|| {
+                    landing.push((i, at));
+                    (d, i)
+                })
             })
             .collect();
         targets.sort_by(|a, b| a.0.total_cmp(&b.0));
         let base = (profile.stat("physicalDamage") + profile.stat("elementalDamage")) * if heavy { HEAVY } else { 1.0 } * power;
         targets.truncate(profile.targets + heavy as usize + finisher as usize + 2 * sweep as usize);
+        let headshot = Combat::aimed_head(arena, &targets, reach);
         let thud = match profile.style {
             Style::Smash => 0.7,
             Style::Chop | Style::Reap => 0.85,
@@ -11842,11 +11896,10 @@ impl Combat {
         };
         let mut any_crit = false;
         for (k, &(_, i)) in targets.iter().enumerate() {
-            let crit = self.roll_crit(profile);
+            let crit = self.roll_crit(profile) || headshot == Some(i);
             any_crit |= crit;
-            let damage = base * if crit { profile.stat("critDamage") } else { 1.0 };
-            let center = arena.animals[i].center(vpm as u32);
-            let at = center + (view.eye - center).normalize() * arena.animals[i].body().1 * vpm;
+            let damage = base * if crit { crit_times(profile) } else { 1.0 };
+            let at = landing.iter().find(|&&(j, _)| j == i).map_or_else(|| arena.animals[i].center(vpm as u32), |&(_, at)| at);
             if k == 0 {
                 self.cues.push(Cue::at(Sound::Hit, at, if heavy || finisher { 1.0 } else { 0.8 }).pitched(thud));
             }
@@ -12024,28 +12077,35 @@ impl Combat {
         let tip = self.lash.as_ref().map_or_else(|| view.eye + view.rotation * Vector3::new(0.12, 1.5, -0.15) * vpm, Lash::tip);
         // How far out from the line it cracks along it still hits, a little near and more further on
         let spread = (1.0 - profile.cone * profile.cone).max(0.0).sqrt() / profile.cone.max(0.1);
+        // Each struck where it's drawn nearest the line the lash cracks along, see animals::hitbox
+        let mut landing = Vec::new();
         let mut hits: Vec<(f64, usize)> = arena
             .animals
             .iter()
             .enumerate()
             .filter(|(_, a)| a.health > 0.0 && !a.look.is_pet())
             .filter_map(|(i, a)| {
-                let to = a.center(vpm as u32) - view.eye;
-                let body = a.body().1 * vpm;
-                let d = to.norm();
+                let (at, d, off, _) = a.hull(vpm).swung_at(view.eye, forward, reach)?;
+                let to = at - view.eye;
                 let ahead = to.dot(&forward);
                 let inside = if circle {
                     true
                 } else if fan {
-                    ahead > LASH_FAN_CONE * d || d < body * 1.5
+                    ahead > LASH_FAN_CONE * d || d < CLOSE_BLOW * vpm
                 } else {
-                    ahead > 0.0 && (to - forward * ahead).norm() < 0.3 * vpm + ahead * spread + body
+                    ahead > 0.0 && off < 0.3 * vpm + ahead * spread
                 };
-                (d < reach + body && inside).then_some((d, i))
+                (d < reach && inside).then(|| {
+                    landing.push((i, at));
+                    (d, i)
+                })
             })
             .collect();
         // It reaches far, but not through walls
-        hits.retain(|&(_, i)| solid_along(arena.world, view.eye, arena.animals[i].center(vpm as u32)).is_none_or(|t| t > 0.85));
+        hits.retain(|&(_, i)| {
+            let at = landing.iter().find(|&&(j, _)| j == i).map_or(view.eye, |&(_, at)| at);
+            solid_along(arena.world, view.eye, at).is_none_or(|t| t > 0.85)
+        });
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         let most = if snare || grade < LASH_LINE {
             1
@@ -12055,13 +12115,16 @@ impl Combat {
             profile.targets + heavy as usize + finisher as usize
         };
         hits.truncate(most);
+        let headshot = Combat::aimed_head(arena, &hits, reach);
+        let landed = |i: usize| landing.iter().find(|&&(j, _)| j == i).map_or_else(|| arena.animals[i].center(vpm as u32), |&(_, at)| at);
         // Where it cracks: at what it caught along the line, or out at full stretch
         let stretch = view.eye + forward * reach;
         let stretch = solid_along(arena.world, view.eye, stretch).map_or(stretch, |t| view.eye + forward * reach * t);
         let end = match hits.last() {
-            Some(&(_, i)) if !fan && !circle => arena.animals[i].center(vpm as u32),
+            Some(&(_, i)) if !fan && !circle => landed(i),
             _ => stretch,
         };
+        let landed: Vec<Vector3<f64>> = hits.iter().map(|&(_, i)| landed(i)).collect();
 
         let spreading = if fan || circle { LASH_SPREAD_POWER } else { 1.0 };
         // A swing made longer, coiled back by a heavy whip or twirled by a rare one, cracks as
@@ -12073,12 +12136,12 @@ impl Combat {
         let look = Element::look(profile.element);
         let mut any_crit = false;
         for (k, &(d, i)) in hits.iter().enumerate() {
-            let crit = self.roll_crit(profile);
+            let crit = self.roll_crit(profile) || headshot == Some(i);
             any_crit |= crit;
             let at_tip = !circle && d > reach * (1.0 - LASH_TIP_REACH);
-            let damage = base * if at_tip { LASH_TIP } else { 1.0 } * if crit { profile.stat("critDamage") } else { 1.0 };
+            let damage = base * if at_tip { LASH_TIP } else { 1.0 } * if crit { crit_times(profile) } else { 1.0 };
             let center = arena.animals[i].center(vpm as u32);
-            let at = center + (view.eye - center).normalize() * arena.animals[i].body().1 * vpm;
+            let at = landed[k];
             if k == 0 {
                 // A flail's iron head landing a deeper thud than a whip's lash
                 self.cues.push(Cue::at(Sound::Hit, at, if heavy || finisher { 0.9 } else { 0.7 }).pitched(if flail { 0.9 } else { 1.2 }));
@@ -12662,17 +12725,19 @@ impl Combat {
                     p.sinking = None;
                 }
             }
-            // Animals it passes through on the way, nearest first
-            let mut hits: Vec<(f64, usize)> = arena
+            // Animals it passes through on the way, nearest first, struck where they're drawn, and
+            // whether on the head, see animals::hitbox
+            let pad = if p.arrow { SHOT_PAD } else { SPELL_PAD } * vpm;
+            let mut hits: Vec<(f64, usize, bool)> = arena
                 .animals
                 .iter()
                 .enumerate()
                 .filter(|(_, a)| a.health > 0.0 && !a.look.is_pet() && !p.hit.contains(&a.id))
-                .filter_map(|(i, a)| sphere_hit(start, end, a.center(vpm as u32), a.body().1 * vpm * 1.1).map(|t| (t, i)))
-                .filter(|&(t, _)| t < wall)
+                .filter_map(|(i, a)| a.struck_along(start, end, pad, vpm).map(|(t, head)| (t, i, head)))
+                .filter(|&(t, _, _)| t < wall)
                 .collect();
             hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (t, i) in hits {
+            for (t, i, head) in hits {
                 let at = start + (end - start) * t;
                 // A special attack's shot goes off on what it strikes, doing nothing of itself
                 if let Trick::Carry { .. } = p.trick {
@@ -12699,8 +12764,8 @@ impl Combat {
                     }
                     continue;
                 }
-                let crit = self.roll_crit(&profile);
-                let damage = p.damage * if crit { profile.stat("critDamage") } else { 1.0 };
+                let crit = self.roll_crit(&profile) || head;
+                let damage = p.damage * if crit { crit_times(&profile) } else { 1.0 };
                 self.sparks(at, if crit { 10 } else { 6 }, 3.0, Element::look(None), 0.8, 0.35);
                 self.element_hit(at, profile.element, if crit || p.power { 1.5 } else { 1.0 });
                 self.cues.push(Cue::at(Sound::Hit, at, 0.7));
@@ -15263,7 +15328,7 @@ impl Combat {
         let far = view.eye + view.forward() * reach;
         let mut t = solid_along(arena.world, view.eye, far).unwrap_or(1.0);
         for a in arena.animals.iter().filter(|a| a.health > 0.0 && !a.look.is_pet()) {
-            if let Some(hit) = sphere_hit(view.eye, far, a.center(view.vpm as u32), a.body().1 * view.vpm) {
+            if let Some((hit, _)) = a.struck_along(view.eye, far, BEAM_PAD * view.vpm, view.vpm) {
                 t = t.min(hit);
             }
         }
@@ -19839,5 +19904,75 @@ mod tests {
         }
         // Every crossbow and every gun, eight and four
         assert_eq!(builds.len(), 12, "{builds:?}");
+    }
+
+    /// A shot or a blow landing on a skeleton's head is a critical hit, as hard as its weapon's
+    /// crit damage, with the crit's look; one landing on its ribs isn't, the weapon never rolling
+    /// one of itself
+    #[test]
+    fn headshots_are_critical_hits() {
+        let library = crate::weapons::Library::load();
+        let world = field();
+        let vpm = 8.0;
+        let water = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = Vector3::new(20.0, 20.0, 4.0) * vpm;
+        let plain = |family: &str| {
+            let weapon = library.generate(5, library.family(family), 0.0);
+            let mut profile = (*weapon.profile).clone();
+            profile.effects.clear();
+            profile.synergies.clear();
+            profile.element = None;
+            profile.stats.insert("critChance".into(), 0.0);
+            profile.stats.insert("critDamage".into(), 2.0);
+            Rc::new(profile)
+        };
+        // A skeleton `ahead` meters off facing the player, and where its head and its ribs are
+        let skeleton = |ahead: f64| {
+            let mut animals = crate::animals::spawn_pack(&world, &water, &[Look::Skeleton], feet + Vector3::new(0.0, ahead * vpm, 0.0), 0.0, 3);
+            animals.truncate(1);
+            animals[0].face(-FRAC_PI_2);
+            let hull = animals[0].hull(vpm);
+            let head = hull.shapes.iter().find(|c| c.head).map(|c| (c.a + c.b) * 0.5).expect("a head");
+            let ribs = animals[0].center(vpm as u32);
+            (animals, head, ribs)
+        };
+        // What an arrow shot along the ground at `aim` takes off it, and whether it showed as a crit
+        let bow = plain("bow");
+        let shot = |at_head: bool| {
+            let (mut animals, head, ribs) = skeleton(8.0);
+            let aim = if at_head { head } else { ribs };
+            let from = Vector3::new(aim.x, feet.y, aim.z);
+            let mut combat = Combat::new(1, 0);
+            combat.launch(&bow, Some(Missile { shot: Shot::Arrow, head: 0, power: false, size: 1.0 }), Form::Bolt, from, Vector3::new(0.0, 50.0, 0.0) * vpm, 5.0, 0.0);
+            let before = animals[0].health;
+            let view = View { eye: feet + Vector3::new(0.0, 0.0, 1.6 * vpm), rotation: UnitQuaternion::identity(), tan: GAME_VIEW, vpm, speed: 0.0, stride: 0.0 };
+            for _ in 0..30 {
+                let mut arena = Arena { world: &world, animals: &mut animals, view: &view, player: Some(feet), water: &water };
+                combat.fly(&mut arena, 1.0 / 60.0);
+            }
+            (before - animals[0].health, combat.popups.iter().any(|p| p.text.ends_with('!')))
+        };
+        let (head, crit) = shot(true);
+        let (ribs, plain_hit) = shot(false);
+        assert!(ribs > 0.0 && !plain_hit, "a shot to its ribs: {ribs}");
+        assert!(crit && (head / ribs - 2.0).abs() < 1e-6, "a shot to its head took {head} beside {ribs}");
+        // A sword swung with the crosshair on its head, and on its ribs
+        let sword = plain("sword");
+        let blow = |at_head: bool| {
+            let (mut animals, head, ribs) = skeleton(1.3);
+            let eye = feet + Vector3::new(0.0, 0.0, 1.6 * vpm);
+            let aim = if at_head { head } else { ribs };
+            let rotation = UnitQuaternion::rotation_between(&Vector3::y(), &(aim - eye)).unwrap_or_else(UnitQuaternion::identity);
+            let view = View { eye, rotation, tan: GAME_VIEW, vpm, speed: 0.0, stride: 0.0 };
+            let mut combat = Combat::new(1, 0);
+            let before = animals[0].health;
+            let mut arena = Arena { world: &world, animals: &mut animals, view: &view, player: Some(feet), water: &water };
+            combat.melee(&mut arena, &sword, false, 1.0, false);
+            (before - animals[0].health, combat.popups.iter().any(|p| p.text.ends_with('!')))
+        };
+        let (head, crit) = blow(true);
+        let (ribs, plain_hit) = blow(false);
+        assert!(ribs > 0.0 && !plain_hit, "a blow to its ribs: {ribs}");
+        assert!(crit && (head / ribs - 2.0).abs() < 1e-6, "a blow to its head took {head} beside {ribs}");
     }
 }
