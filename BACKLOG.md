@@ -6,7 +6,9 @@ the commit it landed in.
 
 ## Queued
 
-Waiting for go (2026-11-29, "To backlog"):
+All RUNNING (2026-12-03, "What can we do more", then "Do all"): 20, 21+22 and 26 for AVI, the
+main game; 23, 25 and 28 on the prototype branch `finedetail` only, each in a branch of its own
+made from it and folded back into it, never into AVI.
 
 20. **Wind very soft** (2026-11-29, "Wind sounds must be very soft"). The ambient wind
     (Sound::Wind, a looping bed in audio.rs) turned well down, so it's barely there.
@@ -26,12 +28,59 @@ Waiting for go (2026-11-29, "To backlog"):
     denser undergrowth placed by light as a second, costlier job.
 
 24. **Fine detail near the camera** (2026-11-29, "Could we somehow increase voxels ?", then a
-    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE RUNNING in
+    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE DONE (2026-12-03), waiting for the user's call; not merged. Smooth shading ≈+0.1–0.7 ms on Medium, fine detail near you ≈+2–4 ms Medium, +4–6 ms High; the gap to the reference is now mostly rock shapes and colour, not light. In
     `finedetail`: the world stays 16 voxels per metre; within ~30 m chosen materials (rock, leaves
     first) are split into 4×4×4 sub-voxels (64 per metre) made from the coarse voxel, its material
     and noise, fading out with distance, off on Low. The whole world at 32 per metre was ruled out
     (≈6 GB of voxels, past a GTX 960 and the RTX 4050). Prototype first, the user judges look and
     cost before it goes wider.
+    - Rounder ground (2026-11-29, "But ground is a lot more rounder", "I mean in the screenshot,the
+      ground is not so blocky, its round more", "in pictures"): near the camera the ground's
+      sub-voxels follow a smoothed surface, so steps become slopes; everywhere, smooth shading
+      normals from the neighbourhood so terraces don't band (built blocks stay crisp). Added to the
+      `finedetail` prototype.
+
+25. **Grass easier on the eyes** (2026-11-29, "grass, would it be possible to make it less noisy for
+    eyes?"). Waiting for go. The tufts flicker and speckle, worst at a distance and when moving.
+    Ideas to try and compare on screenshots: calmer colour variation (fewer bright and dark
+    single-voxel blades), tufts thinning and blending into the ground colour with distance, less
+    sway or flicker in the far grass, steadier temporal accumulation on grass so it doesn't shimmer;
+    keep the near grass lively. Check FPS, which should only improve.
+    - And the wind gusts (2026-11-29, "also the wind gusts"): the gusts that sweep through the grass
+      and leaves gentler and slower, fewer and softer waves, so they don't flicker across the view.
+      (The gust *sound* is item 20, the wind very soft.)
+    - The real complaint (2026-11-29, "Grass just wirping, trees too"): the wind sway makes grass
+      *and* trees look like they're warping, the voxels sliding and bending as the gusts pass.
+      Make the sway subtle and coherent (whole tufts and branches leaning a little, no rippling
+      distortion through the voxels), much less of it in the distance, and check the "Wind in
+      the Leaves" setting's default; consider off, or a gentle mode, by default.
+
+26. **Gathering only with tools, not with G** (2026-11-29, "gathering should be only done with tools,
+    and not with G"). Waiting for go. Today holding G gathers from trees, rocks and clay, bare
+    hands working (tools 2–4× faster). Instead: gather by swinging the right tool (axe on trees,
+    pickaxe on rock, shovel on clay and dirt) with the normal attack; no G gather, and no bare-hand
+    gathering. Update the Controls window, hints, readme and tests; check starting kits give a
+    tool so a new player can still begin, and that felling trees still works.
+
+27. **Rock shapes and colour like the reference** (2026-12-03, "would we need to change the graphics
+    pipeline completely for that exact graphic", then "Ok"). PROTOTYPE DONE (2026-12-03) and folded into
+    `finedetail` (merge 0c3a4e67, 503 tests pass); not in AVI. Rock shapes and colour cost under
+    0.1 ms a frame, worldgen 10–30% slower, 6–8% more bricks; old saves' rock moves. What it does: rock carved in 3D (boulders, overhangs, lumps instead of stripes and
+    terraces) and rock colour flowing across many voxels instead of one shade per block. Still 16
+    voxels per metre; frame times, worldgen time and memory measured; side-by-sides with the
+    reference. All of it stays on the `finedetail` branch, not AVI ("Just on another branch tho, on
+    the same that we did current"): `rockshapes` is folded into `finedetail` when done. On
+    `finedetail`, smooth ground and smooth light on rock and ground go on by default (fine detail near
+    you stays an opt-in).
+
+28. **More toward the reference** (2026-12-03, "What can we do more", then "Do all"). On the
+    `finedetail` prototype branch, each part in its own branch made from it:
+    - Leaves: light glowing through them, sky light under crowns instead of dark undersides,
+      fuller, brighter crowns in leaf-shaped clusters, some hanging branches.
+    - Rock, round two: deeper brown in shade, moss and dirt on ledges and tops, gentle rocky hills
+      reshaped too, no dotted pattern under overhangs.
+    - Sharpness on High and Ultra (higher render scale, better upscale and sharpening) and the fine
+      detail near you made cheaper (≈half its 2–6 ms), so it can be on for High.
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
