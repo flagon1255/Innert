@@ -16,7 +16,7 @@ use vulkano::{
         ComputePipeline, Pipeline, PipelineLayout, PipelineShaderStageCreateInfo,
         compute::ComputePipelineCreateInfo, layout::PipelineDescriptorSetLayoutCreateInfo,
     },
-    shader::{ShaderModule, ShaderModuleCreateInfo},
+    shader::{ShaderModule, ShaderModuleCreateInfo, SpecializationConstant},
 };
 
 /// The shader at `path`, or if it isn't there, as on another computer than the one it was built
@@ -185,6 +185,10 @@ fn get_pipeline(shader_module: Arc<ShaderModule>) -> Arc<ComputePipeline> {
 
 pub struct HotReloadComputePipeline {
     pipeline: Arc<ComputePipeline>,
+    module: Arc<ShaderModule>,
+    /// The same with its first specialization constant true, made the first time it's wanted, see
+    /// specialized()
+    specialized: Option<Arc<ComputePipeline>>,
     reload: Arc<AtomicBool>,
     path: PathBuf,
     built_in: &'static str,
@@ -232,10 +236,12 @@ impl HotReloadComputePipeline {
             ShaderModule::new(device, ShaderModuleCreateInfo::new(&words)).unwrap()
         };
 
-        let pipeline = get_pipeline(shader_module);
+        let pipeline = get_pipeline(shader_module.clone());
 
         Self {
             pipeline,
+            module: shader_module,
+            specialized: None,
             reload,
             path: path.to_path_buf(),
             built_in,
@@ -266,7 +272,7 @@ impl HotReloadComputePipeline {
                 .unwrap()
             };
 
-            let new_pipeline = get_pipeline(shader_module);
+            let new_pipeline = get_pipeline(shader_module.clone());
 
             let num_sets = self.pipeline.layout().set_layouts().len() as u32;
             let new_num_sets = new_pipeline.layout().set_layouts().len() as u32;
@@ -283,10 +289,27 @@ impl HotReloadComputePipeline {
             }
 
             self.pipeline = new_pipeline;
+            self.module = shader_module;
+            self.specialized = None;
             eprintln!("{} successfully reloaded", self.path.display());
             return true;
         }
         false
+    }
+
+    /// The pipeline with the shader's first specialization constant (`constant_id = 0`) true, on
+    /// the same layout, so what's bound for one is bound for the other: the graphics card's driver
+    /// leaves out all that's only there for it in the one where it's false, as traverse.comp's fine
+    /// detail, so that costs nothing while it's off. Made the first time it's wanted.
+    pub fn specialized(&mut self) -> Arc<ComputePipeline> {
+        if let Some(pipeline) = &self.specialized {
+            return pipeline.clone();
+        }
+        let module = self.module.specialize([(0, SpecializationConstant::Bool(true))].into_iter().collect()).unwrap();
+        let stage = PipelineShaderStageCreateInfo::new(module.entry_point("main").unwrap());
+        let pipeline = ComputePipeline::new(self.pipeline.device().clone(), None, ComputePipelineCreateInfo::stage_layout(stage, self.pipeline.layout().clone())).unwrap();
+        self.specialized = Some(pipeline.clone());
+        pipeline
     }
 }
 

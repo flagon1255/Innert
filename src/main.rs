@@ -7573,8 +7573,15 @@ impl App {
             timer.mark(&mut builder, "water");
         }
 
+        // The fine detail and the smooth land only in a pipeline of their own, so they cost nothing
+        // at all while they're off, see HotReloadComputePipeline::specialized()
+        let traverse = if self.fine_detail || self.smooth_ground || self.smooth_terrain {
+            self.render_pipeline.specialized()
+        } else {
+            (*self.render_pipeline).clone()
+        };
         builder
-            .bind_pipeline_compute(self.render_pipeline.clone())
+            .bind_pipeline_compute(traverse)
             .unwrap()
             .bind_descriptor_sets(
                 PipelineBindPoint::Compute,

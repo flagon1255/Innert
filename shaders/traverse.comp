@@ -31,6 +31,10 @@ const uint FLAG_DETAIL = 1u << 17;
 const uint FLAG_SMOOTH_GROUND = 1u << 18;
 // Natural ground and rock lit as smooth land over many voxels, see terrainCorners()
 const uint FLAG_SMOOTH_TERRAIN = 1u << 19;
+// The three above are only in the pipeline made with this true, see
+// HotReloadComputePipeline::specialized(): in the other the driver leaves out everything that's
+// only for them, so the shader's as quick as it was before them while they're all off
+layout(constant_id = 0) const bool FINE = false;
 
 // Has to match the material ids in src\worldgen.rs
 const uint MAT_GRASS = 1;
@@ -1298,7 +1302,7 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
     hit.level = level;
     hit.instance = 0;
     hit.fine = 0;
-    bool detail = g_detail && level == MAIN;
+    bool detail = FINE && g_detail && level == MAIN;
     vec3 size = vec3(levelSize(level));
     vec3 inv_dir = 1. / dir;
     vec3 sgn_dir = sign(inv_dir);
@@ -2169,7 +2173,7 @@ void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool wa
             // what the camera sees
             // Only with view.detail.z & 16 for now: it costs about 3 ms in a wood at 1080p on Medium on
             // an RTX 4050 laptop, for little to see, as a crown's underside is in its own shade anyway
-            g_detail = q < 0 && g_leaf_light && (uint(view.detail.z) & 16u) != 0u;
+            g_detail = FINE && q < 0 && g_leaf_light && (uint(view.detail.z) & 16u) != 0u;
             g_detail_left = DETAIL_SUN_VOXELS;
             blocked = trace(o, d, true, reach, blocker, steps);
             g_detail = false;
@@ -3452,7 +3456,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
     // A sub-voxel of fine detail is lit as the face of its voxel that's open to the air, which has
     // light kept for it, see detailHit(); seen down a crack, that of the voxel in front of it. Its own
     // face's way is for the sun on it.
-    uint fine = solid && hit.level == MAIN ? hit.fine : 0u;
+    uint fine = FINE && solid && hit.level == MAIN ? hit.fine : 0u;
     ivec3 fine_voxel = ivec3(hit.coord);
     // Kept from the hit, as the rays to the sun below go through fine detail too
     uvec2 fine_mask = g_fine_mask;
@@ -3462,7 +3466,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
     // Smooth ground: the side of a step of ground a voxel high is lit as the top of its voxel, so
     // the steps up a slope don't show as bands of light and shade. Higher drops keep their own
     // faces, crisp, and so does everything that isn't ground.
-    if ((pc.flags & FLAG_SMOOTH_GROUND) != 0u && fine == 0u && solid && hit.level == MAIN && abs(hit.normal.z) < 0.5 && detailGround(material)) {
+    if (FINE && (pc.flags & FLAG_SMOOTH_GROUND) != 0u && fine == 0u && solid && hit.level == MAIN && abs(hit.normal.z) < 0.5 && detailGround(material)) {
         ivec3 c = ivec3(hit.coord);
         const ivec3 up = ivec3(0, 0, 1);
         if (!isSolid(MAIN, c + up) && isSolid(MAIN, c + ivec3(hit.normal) - up)) {
@@ -3510,7 +3514,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         } else {
             distance = -1;
             guide.w = 6;
-            return skyColor(dir) + sunDisc(dir) * (g_leaf_gap ? 0.12 : 1.0) + realmNight(dir);
+            return skyColor(dir) + sunDisc(dir) * (FINE && g_leaf_gap ? 0.12 : 1.0) + realmNight(dir);
         }
     } else {
         distance = hit.t;
@@ -3596,7 +3600,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         // Natural land lit as smooth land: its normal and how open it is from the land round about,
         // over a few voxels, running on smoothly from face to face, see terrainCorners(). Worked out
         // when the face is new to the light cache, and now and then after to follow the land changing.
-        bool terrain = (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
+        bool terrain = FINE && (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
         vec2 terrain_at = vec2(0.5);
         vec3 terrain_bounce = vec3(0);
         if (terrain) {
@@ -3619,8 +3623,8 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         bool detailed = fine != 0u;
         // Smoothed ground looks for the sun from a voxel over its face, so the steps it's smoothed
         // over don't shade it in steps
-        bool smoothed = hit.level == MAIN && hit.normal.z > 0.5 && detailGround(material) && ((fine & FINE_GROUND) != 0u || (!detailed && (pc.flags & FLAG_SMOOTH_GROUND) != 0u));
-        g_leaf_light = (pc.flags & FLAG_DETAIL) != 0u;
+        bool smoothed = FINE && hit.level == MAIN && hit.normal.z > 0.5 && detailGround(material) && ((fine & FINE_GROUND) != 0u || (!detailed && (pc.flags & FLAG_SMOOTH_GROUND) != 0u));
+        g_leaf_light = FINE && (pc.flags & FLAG_DETAIL) != 0u;
         directLight(smoothed ? face + vec3(0, 0, 1) : face, normal, fresh && (sunOn(normal, 1) > 0 || detailed), towards, fresh && leaf && (sunBehind(hit) || detailed), voxelPoint(hit, 0.5 + towards * 0.9),
             fresh ? ALL_LIGHTS : MOVING_LIGHTS, new_reaches, new_through, new_still, new_moving);
         g_leaf_light = false;
@@ -3647,7 +3651,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         g_soft_albedo = false;
         // view.detail.z & 4 shows what's drawn how: sub-voxels of rock red, leaves green, ground
         // blue, ground seen through smoothed ground magenta, whole voxels grey
-        if ((uint(view.detail.z) & 4u) != 0u) {
+        if (FINE && (uint(view.detail.z) & 4u) != 0u) {
             g_dynamic = true;
             vec3 tag = !detailed ? vec3(0.3) : ((fine & FINE_LEAF) != 0u ? vec3(0.1, 0.8, 0.1)
                 : ((fine & FINE_GROUND) != 0u ? ((fine & (1u << 12)) != 0u ? vec3(0.9, 0.1, 0.9) : vec3(0.1, 0.3, 0.9)) : vec3(0.9, 0.2, 0.1)));
