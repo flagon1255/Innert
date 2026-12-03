@@ -57,6 +57,9 @@ pub struct Settings {
     pub ambient_occlusion: bool,
     pub bounce_light: bool,
     pub smooth_shading: bool,
+    /// Leaves and grass leaning in the wind, see sway() in shaders\traverse.comp: gently, a patch
+    /// at a time as slow gusts roll by, and only near the camera, so it's cheap; off on Low all the
+    /// same, where every tenth of a millisecond counts
     pub wind: bool,
     /// Leaves drifting down from the trees round the camera, see leaves.rs: on in every preset, as
     /// they cost next to nothing, a few dozen single voxels
@@ -163,7 +166,8 @@ impl Preset {
             Preset::Low => Settings {
                 render_scale: 0.33,
                 wind: false,
-                bloom: 0.0,
+                // Made from a sixteenth of the rendered pixels, a few hundredths of a millisecond
+                bloom: 0.2,
                 // The sky smeared towards the sun, a tenth of a millisecond on a 4050 laptop
                 sun_shafts: shafts::Quality::Low,
                 // Nearer than this the mountains fade away, which shows more than it saves
@@ -414,6 +418,14 @@ mod tests {
         assert_eq!(Preset::Medium.settings().sharpness, 0.0);
         let (high, ultra) = (Preset::High.settings().sharpness, Preset::Ultra.settings().sharpness);
         assert!(high > 0.0 && high <= 1.0 && ultra > 0.0 && ultra < high);
+    }
+
+    /// The gentle wind in the leaves and grass is on in all but Low
+    #[test]
+    fn wind_is_on_in_all_but_low() {
+        for p in Preset::ALL {
+            assert_eq!(p.settings().wind, p != Preset::Low, "{}", p.name());
+        }
     }
 
     #[test]

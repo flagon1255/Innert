@@ -19,12 +19,18 @@ const uint POST_DENOISE = 4;
 const int BLOOM_SCALE = 4;
 
 const float EXPOSURE = 0.62;
-// Colors are made richer before tone mapping, which washes out bright ones, and again after
+// Colors are made richer before tone mapping, which washes out bright ones, and again after: all
+// of them by SATURATION, and those that aren't rich already by up to VIBRANCE more, so greys,
+// browns and pale blues gain colour without reds and yellows going flat
 const float RICHNESS = 1.1;
-const float SATURATION = 1.2;
+const float SATURATION = 1.08;
+const float VIBRANCE = 0.3;
 // Above 1 deepens the mid tones and shadows
 const float CONTRAST = 1.15;
 const float BLOOM_THRESHOLD = 0.8;
+// In the golden hours: the light warmer, the shade a little cooler against it, and more glow
+const vec3 GOLDEN_LIGHT = vec3(1.07, 0.99, 0.86);
+const float GOLDEN_BLOOM = 0.6;
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -38,6 +44,9 @@ layout(push_constant) uniform PushConstants {
     float exposure;
     // How much of the color goes at night, 0 by day to 1, as eyes see color less in the dark
     float night;
+    // How golden the hour is, 0 through the middle of the day and the night to 1 with the sun
+    // low, see golden() in src\daynight.rs
+    float golden;
 } pc;
 
 // Linear light, the color divided by guideImage's, with alpha being how many frames were averaged
@@ -128,19 +137,22 @@ void bloomExtract(ivec2 p) {
         for (int x = 0; x < BLOOM_SCALE; x++) {
             ivec2 q = min(p * BLOOM_SCALE + ivec2(x, y), size - 1);
             vec3 c = colorAt(q, imageLoad(hdrIn, q).rgb) * EXPOSURE;
-            sum += c * smoothstep(BLOOM_THRESHOLD * 0.8, BLOOM_THRESHOLD * 2.0, luminance(c));
+            // A soft knee, so the glow comes in gently rather than round only the brightest
+            sum += c * smoothstep(BLOOM_THRESHOLD * 0.6, BLOOM_THRESHOLD * 2.2, luminance(c));
         }
     }
     imageStore(bloomOut, p, vec4(sum / (BLOOM_SCALE * BLOOM_SCALE), 1));
 }
 
-// Gaussian blur along one axis, with taps spread out for a wider glow
+// Gaussian blur along one axis, with taps pc.step apart: blurred once with them next to each other
+// then again further apart, for a wide soft glow, see BLOOM_SPACINGS in main.rs
 void bloomBlur(ivec2 p, ivec2 axis) {
     const float WEIGHTS[5] = float[5](0.2270, 0.1945, 0.1216, 0.0540, 0.0162);
     ivec2 size = imageSize(bloomIn);
     vec3 sum = imageLoad(bloomIn, p).rgb * WEIGHTS[0];
+    int spacing = max(int(pc.step), 1);
     for (int i = 1; i < 5; i++) {
-        ivec2 offset = axis * i * 2;
+        ivec2 offset = axis * i * spacing;
         sum += imageLoad(bloomIn, clamp(p + offset, ivec2(0), size - 1)).rgb * WEIGHTS[i];
         sum += imageLoad(bloomIn, clamp(p - offset, ivec2(0), size - 1)).rgb * WEIGHTS[i];
     }
@@ -161,19 +173,28 @@ vec3 sampleBloom(ivec2 p) {
 
 void tonemap(ivec2 p) {
     vec3 color = colorAt(p, imageLoad(hdrIn, p).rgb);
-    color += sampleBloom(p) * pc.bloom;
+    bool grade = (pc.flags & POST_GRADE) != 0;
+    float golden = grade ? pc.golden : 0.0;
+    color += sampleBloom(p) * pc.bloom * (1 + GOLDEN_BLOOM * golden);
 
     color = max(mix(vec3(luminance(color)), color, RICHNESS), 0);
     // Greyer and bluer by night, but for what's brightly lit, like round a torch
     float lit = smoothstep(0.08, 0.5, luminance(color));
     color = mix(color, luminance(color) * vec3(0.78, 0.9, 1.25), pc.night * 0.55 * (1 - lit));
+    // The golden hours' light, warmer, as film balanced for the day would see it
+    color *= mix(vec3(1), GOLDEN_LIGHT, golden);
     vec3 mapped = aces(color * EXPOSURE * pc.exposure);
-    mapped = clamp(mix(vec3(luminance(mapped)), mapped, SATURATION), 0, 1);
+    float top = max(mapped.r, max(mapped.g, mapped.b));
+    float chroma = (top - min(mapped.r, min(mapped.g, mapped.b))) / max(top, 1e-4);
+    mapped = clamp(mix(vec3(luminance(mapped)), mapped, SATURATION + VIBRANCE * (1 - chroma)), 0, 1);
 
-    if ((pc.flags & POST_GRADE) != 0) {
-        // Deeper mid tones, cool shadows, warm highlights, and darker corners
+    if (grade) {
+        // Deeper mid tones, cool shadows, warm highlights, more of both in the golden hours, and
+        // darker corners
         mapped = pow(mapped, vec3(CONTRAST));
-        mapped *= mix(vec3(0.94, 1.0, 1.08), vec3(1.07, 1.0, 0.9), smoothstep(0.1, 0.8, luminance(mapped)));
+        vec3 shade = mix(vec3(0.94, 1.0, 1.08), vec3(0.92, 0.99, 1.1), golden);
+        vec3 light = mix(vec3(1.07, 1.0, 0.9), vec3(1.1, 1.0, 0.84), golden);
+        mapped *= mix(shade, light, smoothstep(0.1, 0.8, luminance(mapped)));
         vec2 uv = (vec2(p) + 0.5) / vec2(imageSize(hdrIn)) * 2 - 1;
         mapped *= 1 - 0.22 * dot(uv, uv);
     }

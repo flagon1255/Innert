@@ -202,6 +202,8 @@ enum PostStage {
 }
 // Bloom is computed at this fraction of the render resolution, has to match shaders\post.comp
 const BLOOM_SCALE: u32 = 4;
+/// How far apart the bloom blur's taps are, in bloom pixels, each time it's blurred
+const BLOOM_SPACINGS: [u32; 2] = [1, 3];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenderMode {
@@ -963,6 +965,8 @@ struct PostConstants {
     /// How much brighter it's shown, and how much of the color goes at night, see daynight::Sky
     exposure: f32,
     night: f32,
+    /// How golden the hour is, for the colour grade, see daynight::golden()
+    golden: f32,
 }
 
 // Runs one of post.comp's stages over an image of the given size
@@ -1497,6 +1501,10 @@ struct App {
     sky_epoch: u64,
     // For things that move on their own, like waterfalls
     start_time: Instant,
+    /// `--set clock=0.05`: the shaders' clock, for what sways and flows, goes on that many seconds
+    /// a frame rather than with the time, so a capture's frames are as far apart however quickly
+    /// they're drawn, to see the wind in the leaves by
+    step_clock: Option<f32>,
     // Flowing water, simulated on the GPU
     water: Water,
     last_frame: Instant,
@@ -3473,6 +3481,7 @@ impl App {
             light_cache_for: None,
             sky_epoch: 0,
             start_time: Instant::now(),
+            step_clock: setting("clock").and_then(|v| v.parse().ok()),
             water,
             last_frame: Instant::now(),
             last_feet: None,
@@ -7088,7 +7097,7 @@ impl App {
                         ui.checkbox(&mut self.ambient_occlusion, "Ambient Occlusion");
                         ui.checkbox(&mut self.bounce_light, "Bounce Light");
                         ui.checkbox(&mut self.smooth_shading, "Blend Light Between Voxels");
-                        ui.checkbox(&mut self.wind, "Wind in the Leaves");
+                        ui.checkbox(&mut self.wind, "Gentle Wind in the Leaves and Grass");
                         if ui.checkbox(&mut self.smooth_ground, "Smooth Steps of Ground").changed() {
                             self.reset_accum = true;
                         }
@@ -7537,7 +7546,7 @@ impl App {
             history_limit,
             near_origin,
             near_size,
-            haze: [view.haze, self.start_time.elapsed().as_secs_f32(), lights.len() as f32, fade],
+            haze: [view.haze, self.step_clock.map_or(self.start_time.elapsed().as_secs_f32(), |s| self.frame as f32 * s), lights.len() as f32, fade],
             // Where its first column is kept in the room there is, which they go round, see
             // World::wrap
             window: [self.world.origin[0] as i32, self.world.origin[1] as i32, self.world.wrap[0] as i32, self.world.wrap[1] as i32],
@@ -7708,6 +7717,7 @@ impl App {
                 bloom: self.bloom,
                 exposure: sky.exposure as f32,
                 night: sky.night as f32,
+                golden: sky.golden as f32,
             };
             for (i, set) in images.denoise_sets[parity].iter().enumerate() {
                 let step = 1 << i;
@@ -7717,8 +7727,12 @@ impl App {
             self.shafts.composite(&mut builder);
             if self.bloom > 0.0 {
                 dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_extract_set, constants(PostStage::BloomExtract, 0), images.bloom_extent);
-                dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[0], constants(PostStage::BloomBlurX, 0), images.bloom_extent);
-                dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[1], constants(PostStage::BloomBlurY, 0), images.bloom_extent);
+                // Blurred twice, the second time with its taps further apart, for a soft wide glow
+                // without the grid of dots one wide blur makes of small bright specks
+                for spacing in BLOOM_SPACINGS {
+                    dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[0], constants(PostStage::BloomBlurX, spacing), images.bloom_extent);
+                    dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[1], constants(PostStage::BloomBlurY, spacing), images.bloom_extent);
+                }
             }
             dispatch_post(&mut builder, &self.post_pipeline, &images.tonemap_set, constants(PostStage::Tonemap, 0), render_extent);
         }

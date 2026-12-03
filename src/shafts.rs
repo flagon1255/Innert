@@ -90,6 +90,8 @@ const REACH_M: f32 = 160.0;
 const DUST_PER_HAZE: f32 = 10.0;
 /// How bright the screen space shafts are
 const LOW_GAIN: f32 = 0.25;
+/// How much stronger shafts are in the golden hours, see low_sun()
+const GOLDEN_SHAFTS: f32 = 0.5;
 
 /// No more than 128 bytes, see limits.rs: the view's in a buffer of its own, Frame::view
 #[derive(BufferContents, Clone, Copy)]
@@ -346,8 +348,9 @@ impl Shafts {
             [],
         )
         .unwrap();
-        // Stronger with the sun low, when its light comes in slanting under the trees
-        let low_sun = 1.0 - 0.65 * smoothstep(0.2, 0.85, sun.z as f32);
+        // Stronger with the sun low, when its light comes in slanting under the trees, and most in
+        // the golden hours
+        let low_sun = low_sun(sun.z);
         let [sx, sy, sz] = frame.world_size;
         let mut constants = Constants {
             sun: [frame.sun_direction[0], frame.sun_direction[1], frame.sun_direction[2], 0.0],
@@ -511,6 +514,12 @@ fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How much stronger shafts and the dust in them are with the sun `z` up: 1 + GOLDEN_SHAFTS in
+/// the golden hours, down to about a third with it overhead
+fn low_sun(z: f64) -> f32 {
+    (1.0 + GOLDEN_SHAFTS * crate::daynight::golden(z) as f32) * (1.0 - 0.65 * smoothstep(0.2, 0.85, z as f32))
+}
+
 /// Where the sun is on screen, in rendered pixels, if it's ahead, and how much to make of shafts
 /// from there: all of it on screen, fading out as it goes further off it
 fn sun_on_screen(pixel_to_ray: &Matrix4<f32>, sun: Vector3<f64>, extent: [u32; 2]) -> Option<([f32; 2], f32)> {
@@ -552,6 +561,13 @@ mod tests {
         assert!((pixel[0] - 50.0).abs() < 1e-3 && (pixel[1] - 25.0).abs() < 1e-3);
         assert_eq!(fade, 1.0);
         assert!(sun_on_screen(&pixel_to_ray, -Vector3::y(), [100, 50]).is_none());
+    }
+
+    // Strongest with the sun low, weakest overhead
+    #[test]
+    fn shafts_strongest_low() {
+        let [low, morning, noon] = [0.12, 0.45, 0.85].map(low_sun);
+        assert!(low > 1.4 && low > morning && morning > noon && noon < 0.4, "{low} {morning} {noon}");
     }
 
     // The map's axes are square to the sun and to each other
