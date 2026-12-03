@@ -1,9 +1,9 @@
-//! Gathering what to build with, see bases.rs: felling trees for wood, a few seconds of holding G
-//! at the trunk and the whole tree comes apart, trunk, branches and leaves, giving wood for how big
-//! it was; breaking stone out of rock, and clay out of the banks of rivers and lakes and the bands of
-//! it in the rock, half a meter at a time; and digging earth out of the way, which gives nothing.
-//! Bare hands do all of it, tools only quicker, see tools.rs. Everything here works in voxels of the
-//! world, counted from its first.
+//! Gathering what to build with, see bases.rs: felling trees for wood, a few blows of an axe at the
+//! trunk and the whole tree comes apart, trunk, branches and leaves, giving wood for how big it
+//! was; breaking stone out of rock with a pickaxe, and digging clay out of the banks of rivers and
+//! lakes and the bands of it in the rock with a shovel, half a meter at a time; and digging earth
+//! out of the way, which gives nothing. Only the right tool does it, see tools.rs. Everything here
+//! works in voxels of the world, counted from its first.
 
 use std::collections::{HashMap, HashSet};
 
@@ -77,8 +77,9 @@ fn up_on_tree(world: &World, v: [i64; 3], material: u8) -> bool {
     false
 }
 
-/// Seconds of holding G it takes bare hands to gather a block of what a voxel's made of, or with
-/// `tree` a whole tree; a tool for it takes a half, a third or a quarter of it, see tools::SPEED
+/// How much work it takes to gather a block of what a voxel's made of, or with `tree` a whole
+/// tree: each blow of the tool for it does tools::SPEED of its tier times so much of it, see
+/// App::work_at()
 pub fn work_seconds(y: Yield, tree: bool) -> f64 {
     match y {
         Yield::Wood if tree => 3.0,
@@ -516,8 +517,7 @@ pub(crate) mod tests {
         assert!(block_at(&world, [2, 2, 5], &none).is_none(), "nothing in the air");
         assert_eq!(yield_of(CLAY), Yield::Clay);
         assert_eq!(yield_of(CLAY_BANK), Yield::Clay);
-        // Bare hands at a fair pace: a few seconds at most, stone the hardest of a block, a whole
-        // tree a little more
+        // A fair pace: stone the hardest of a block, a whole tree a little more, earth the least
         assert!(work_seconds(Yield::Stone, false) > work_seconds(Yield::Clay, false));
         assert!(work_seconds(Yield::Wood, true) > work_seconds(Yield::Stone, false));
         assert!(work_seconds(Yield::Wood, true) <= 3.0 && work_seconds(Yield::Earth, false) < 1.0);

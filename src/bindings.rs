@@ -300,7 +300,6 @@ pub enum Action {
     Inventory,
     /// The quick bar's slots, from the first
     Hotbar(u8),
-    Gather,
     Build,
     Place,
     TakeDown,
@@ -321,13 +320,13 @@ pub const HOTBAR_KEYS: usize = 9;
 pub const PIECE_KEYS: usize = 11;
 
 /// Every action, in the order they're listed and kept
-pub const ALL: [Action; 46] = [
+pub const ALL: [Action; 45] = [
     Forward, Back, Left, Right, Jump, Run, Fly, FlyUp, FlyDown,
     Attack, Heavy, Reload, Ammo,
     Special,
     Interact, Inventory,
     Hotbar(0), Hotbar(1), Hotbar(2), Hotbar(3), Hotbar(4), Hotbar(5), Hotbar(6), Hotbar(7), Hotbar(8),
-    Gather, Build, Place, TakeDown, Turn, Mend, NextTab,
+    Build, Place, TakeDown, Turn, Mend, NextTab,
     Piece(0), Piece(1), Piece(2), Piece(3), Piece(4), Piece(5), Piece(6), Piece(7), Piece(8), Piece(9), Piece(10),
     Map, Skills, Settings,
 ];
@@ -381,7 +380,6 @@ impl Action {
             Interact => "Pick up, open, trade, pet",
             Inventory => "Inventory",
             Hotbar(k) => return format!("Quick bar {}", k + 1),
-            Gather => "Gather",
             Build => "Build",
             Place => "Build the piece",
             TakeDown => "Take it down",
@@ -404,7 +402,7 @@ impl Action {
             Run => "Hold while you move. Flying, it goes faster",
             Fly => "Free flight over the world, then back on foot",
             FlyUp | FlyDown => "While flying",
-            Attack => "Click swing or cast; crossbows and guns shoot. Three swings in a row make a combo. Fills a bucket, throws a grappling hook",
+            Attack => "Click swing or cast; crossbows and guns shoot. Three swings in a row make a combo. A tool swung gathers. Fills a bucket, throws a grappling hook",
             Heavy => "A heavy swing, or eat what's in hand. A bow: hold to draw, then click to shoot. Pours a bucket out",
             Reload => "Crossbow or gun: loads it early, as the heavy button does",
             Ammo => "What a bow, crossbow or gun shoots",
@@ -412,7 +410,6 @@ impl Action {
             Interact => "Talk to villagers, open doors and chests, light and feed a fire, smelt at a furnace, use the gate",
             Inventory => "Craft tools there (Inventory › Craft), and change wings",
             Hotbar(_) => "Picks what's in hand. Over a slot in the inventory, puts it on the quick bar",
-            Gather => "Hold at a tree, rock or clay to gather it. Bare hands work; tools are 2–4× faster (Inventory › Craft)",
             Build => "Start or stop building. Each piece's cost is beside it",
             Place => "While building",
             TakeDown => "What you built, getting all of it back",
@@ -441,7 +438,7 @@ impl Action {
             Attack | Heavy | Reload | Ammo => Group::Fighting,
             Special => Group::Magic,
             Interact | Inventory | Hotbar(_) => Group::Items,
-            Gather | Build | Place | TakeDown | Turn | Mend | NextTab | Piece(_) => Group::Building,
+            Build | Place | TakeDown | Turn | Mend | NextTab | Piece(_) => Group::Building,
             Map | Skills | Settings => Group::Menus,
         }
     }
@@ -467,7 +464,6 @@ impl Action {
             Interact => key(KeyCode::KeyE),
             Inventory => [Some(Key(KeyCode::KeyI)), Some(Key(KeyCode::Tab))],
             Hotbar(k) => key(DIGITS[k as usize]),
-            Gather => key(KeyCode::KeyG),
             Build => key(KeyCode::KeyB),
             Place => [Some(Mouse(MouseButton::Left)), None],
             TakeDown => [Some(Mouse(MouseButton::Right)), None],
@@ -755,7 +751,8 @@ fn rows(group: Group) -> Vec<Row> {
             Note("Merchants sell wings; bosses and chests leave them. Wear them from the inventory."),
         ],
         Group::Building => vec![
-            One(Gather), One(Build), One(Place), One(TakeDown), One(Turn), One(Mend), One(NextTab),
+            Same("Gather", "A tool in hand: an axe at a tree, a pickaxe at rock, a shovel at clay and earth. Bare hands gather nothing", Attack),
+            One(Build), One(Place), One(TakeDown), One(Turn), One(Mend), One(NextTab),
             Many("Pick a piece", "The pieces of the tab open, its cost beside each; the mouse wheel goes through them too", &PIECE_ROW),
         ],
         Group::Menus => vec![
@@ -1130,6 +1127,8 @@ mod tests {
     fn the_defaults_are_the_old_keys() {
         let b = Bindings::default();
         let old: [(KeyCode, &[Action]); 22] = [
+            // G gathered once; tools swung do now, and it's on nothing
+            (KeyCode::KeyG, &[]),
             (KeyCode::KeyW, &[Forward]),
             (KeyCode::KeyS, &[Back]),
             (KeyCode::KeyA, &[Left]),
@@ -1144,7 +1143,6 @@ mod tests {
             (KeyCode::KeyR, &[Special, Turn]),
             (KeyCode::KeyI, &[Inventory]),
             (KeyCode::Tab, &[Inventory]),
-            (KeyCode::KeyG, &[Gather]),
             (KeyCode::KeyB, &[Build]),
             (KeyCode::KeyC, &[NextTab]),
             (KeyCode::KeyM, &[Map]),
@@ -1211,6 +1209,11 @@ mod tests {
         assert_eq!(b.get(Jump), Jump.defaults());
         assert_eq!(b.get(Run), Run.defaults());
         assert_eq!(b.get(Map), [Some(Key(KeyCode::KeyN)), None]);
+        // A file from when G gathered: that line's let be, and G's on nothing
+        let old = Bindings::from_text("gather = G\njump = J");
+        assert_eq!(old.get(Jump)[0], Some(Key(KeyCode::KeyJ)));
+        assert!(ALL.iter().all(|&a| !old.pressed(&pressing(Key(KeyCode::KeyG)), a)));
+        assert!(!old.to_text().contains("gather ="));
     }
 
     /// Changing a key moves the action to it, and off what it was on
@@ -1238,9 +1241,9 @@ mod tests {
     #[test]
     fn a_clash_is_caught() {
         let mut b = Bindings::default();
-        let moved = b.rebind(Jump, 0, Key(KeyCode::KeyG));
-        assert_eq!(moved, vec![(Gather, Some(Key(KeyCode::Space)))]);
-        assert_eq!(b.get(Gather)[0], Some(Key(KeyCode::Space)));
+        let moved = b.rebind(Jump, 0, Key(KeyCode::KeyB));
+        assert_eq!(moved, vec![(Build, Some(Key(KeyCode::Space)))]);
+        assert_eq!(b.get(Build)[0], Some(Key(KeyCode::Space)));
         assert_eq!(b.clashes(), Vec::new());
         // A weapon's special and turning a piece share R, never being wanted at once: put the
         // reload there too and only the special moves off, onto Q
@@ -1257,16 +1260,16 @@ mod tests {
         assert_eq!(b.clashes_with(Turn), vec![Ammo]);
         // The window says so
         let mut keys = Keys::new(None);
-        keys.bind(Jump, 0, Key(KeyCode::KeyG));
+        keys.bind(Jump, 0, Key(KeyCode::KeyB));
         let (said, warn) = keys.notice.clone().unwrap();
-        assert!(said.contains("Gather was, and is on Space now") && !warn, "{said}");
+        assert!(said.contains("Build was, and is on Space now") && !warn, "{said}");
         keys.bind(Special, 0, Key(KeyCode::KeyT));
         let (said, warn) = keys.notice.clone().unwrap();
         assert!(warn && said.contains("shares a key"), "{said}");
         // And the prompts on screen name the keys as they are now
-        assert_eq!(key(Gather), "Space");
+        assert_eq!(key(Build), "Space");
         keys.reset();
-        assert_eq!(key(Gather), "G");
+        assert_eq!(key(Build), "B");
         assert_eq!(key(Interact), "E");
         assert_eq!(key(Heavy), "Right click");
         assert_eq!(key(Run), "Shift");

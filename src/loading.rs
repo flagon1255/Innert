@@ -1649,7 +1649,7 @@ fn glow(mesh: &mut Mesh, center: Pos2, radius: egui::Vec2, color: Color32) {
 
 /// Tips shown along the foot of the loading screen, a few seconds each
 const TIPS: [&str; 12] = [
-    "Hold G at a tree, rock or clay to gather it. Tools gather two to four times as fast.",
+    "Gather by swinging a tool: an axe at trees, a pickaxe at rock, a shovel at clay.",
     "Press B to build, then 1 to 9 and 0 to pick a piece, its cost beside it. R turns it.",
     "Once you have wings, jump, then hold Space in the air to glide.",
     "Merchants sell wings, and bosses and chests leave them.",

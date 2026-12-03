@@ -1,10 +1,11 @@
-//! Gathering and building as the player does them, see bases.rs and gather.rs: holding G at a
-//! tree, rock or clay gathers it, bare hands or the best tool carried for it, a ring round the
-//! crosshair filling till it's done and what it gave rising off it, straight into the pack. B goes
-//! into building, where a click builds the piece picked where the outline shows, a right click takes
-//! down something built and gives it back, R turns it and the wheel or the number keys pick another.
-//! E opens and shuts a door. What's looked at says what G does there, and the first time the player
-//! gathers, gets wood, builds or can't afford something, a hint says what to do next, once in a game.
+//! Gathering and building as the player does them, see bases.rs and gather.rs: swinging the right
+//! tool at a tree, rock or clay gathers it, an axe, a pickaxe or a shovel, never bare hands, a ring
+//! round the crosshair filling blow by blow till it's done and what it gave rising off it, straight
+//! into the pack. B goes into building, where a click builds the piece picked where the outline
+//! shows, a right click takes down something built and gives it back, R turns it and the wheel or
+//! the number keys pick another. E opens and shuts a door. What's looked at says what tool gathers
+//! it, and the first time the player gathers, gets wood, builds or can't afford something, a hint
+//! says what to do next, once in a game.
 //! What changes goes into the world as it is and to the GPU with the next frame; the strips that come
 //! in later are built with it, see stream.rs.
 
@@ -20,14 +21,13 @@ use crate::tools::{self, Gear, Tool};
 
 use super::*;
 
-/// How far from the eye things can be built and gathered, in meters
+/// How far from the eye things can be built, in meters
 const REACH_M: f64 = 5.0;
-/// Seconds between the blows struck while G's held, each with its chips flying and its sound
-const BLOW_SECONDS: f64 = 0.4;
-/// How far a tool in hand reaches to gather what its blow lands on, in meters: less than G's, so a
-/// swing at something nearer doesn't dig the ground far behind it
+/// How far a tool in hand reaches to gather what its blow lands on, in meters: less than building
+/// does, so a swing at something nearer doesn't dig the ground far behind it
 const TOOL_REACH_M: f64 = 3.2;
-/// How much a tool's swing landing gathers, as so many seconds of holding G with it
+/// How much a tool's blow landing gathers, as so much of gather::work_seconds() at its speed: a
+/// stone axe fells a tree in three blows, a stone pickaxe breaks a block of stone in two
 const SWING_SECONDS: f64 = 0.6;
 /// Seconds how far through something the player got is kept after they stop, should they go on
 const FORGET_SECONDS: f64 = 3.0;
@@ -44,12 +44,12 @@ struct Gathering {
     /// The block of the whole landscape struck, or for a tree its column, z left 0
     key: [i64; 3],
     kind: Yield,
-    /// How far through it, from 0 to 1: holding G at it goes on through it as quickly as what it's
-    /// gathered with is, see tools::power() and gather::work_seconds()
+    /// How far through it, from 0 to 1: each blow at it goes on through it as quickly as the tool
+    /// it's struck with is, see tools::power() and gather::work_seconds()
     done: f64,
 }
 
-/// What G would gather where the player's looking: the voxel, the way out of the face it's looked
+/// What a tool would gather where the player's looking: the voxel, the way out of the face it's looked
 /// at through, what it's made of and gives, whether it's a tree's trunk, and the block of the whole
 /// landscape it's in, or for a tree its column, z left 0
 #[derive(Clone, Copy)]
@@ -63,12 +63,14 @@ struct Target {
 }
 
 /// What the HUD says under the crosshair about what's looked at, see App::update_prompt(): what
-/// it is, what it gives, and what the tool for it does or would do and whether one's carried
+/// it is, what it gives, and the tool for it, whether it's in hand, carried or to be made
 pub struct Prompt {
     kind: Yield,
     tree: bool,
     key: [i64; 3],
     material: u8,
+    /// The tool for it's in hand
+    held: bool,
     tool: Option<(String, bool)>,
 }
 
@@ -119,8 +121,6 @@ pub struct Building {
     /// Quarter turns on from how it'd face, with R
     pub turn: u8,
     gathering: Option<Gathering>,
-    /// Seconds till the next blow's struck while G's held
-    wait: f64,
     /// Seconds since what's being gathered was last worked at, for the HUD's ring
     since_blow: f64,
     /// What's said under the crosshair about what's looked at, see update_prompt()
@@ -204,19 +204,15 @@ impl App {
         [(v[0] + self.world.origin[0]).div_euclid(BLOCK), (v[1] + self.world.origin[1]).div_euclid(BLOCK), (v[2] + self.world.origin[2]).div_euclid(BLOCK)]
     }
 
-    /// Reads the keys for gathering and building, called each frame while playing. Returns whether
-    /// the mouse's buttons went to building, so they don't swing what's in hand too.
-    pub(super) fn update_building(&mut self, dt: f64) -> bool {
+    /// Reads the keys for building, called each frame while playing. Returns whether the mouse's
+    /// buttons went to building, so they don't swing what's in hand too.
+    pub(super) fn update_building(&mut self) -> bool {
         // Not while the world's built afresh round the player, behind the dark
         if self.held_still() {
             return false;
         }
         if self.pressed(Action::Build) {
             self.toggle_building();
-        }
-        // Holding G gathers what's looked at
-        if self.held(Action::Gather) {
-            self.gather_hold(dt, self.pressed(Action::Gather));
         }
         if !self.building.on {
             return false;
@@ -340,7 +336,7 @@ impl App {
                 format!("{}: the next tab of pieces, by what they're made of. {pieces} or the wheel: pick a piece. What it costs is beside it, greyed out till you have enough.", key(Action::NextTab)),
                 format!("{}: build it where the outline shows, green if it fits, red saying why not.", key(Action::Place)),
                 format!("{}: take down what you built, and get it all back.", key(Action::TakeDown)),
-                format!("{}: turn it  ·  {}: mend  ·  {}: gather  ·  {}: stop building", key(Action::Turn), key(Action::Mend), key(Action::Gather), key(Action::Build)),
+                format!("{}: turn it  ·  {}: mend  ·  {}: stop building", key(Action::Turn), key(Action::Mend), key(Action::Build)),
             ],
         );
         self.short_hint();
@@ -619,25 +615,33 @@ impl App {
             return;
         }
         self.building.landed = landed;
-        // Not a blow at an animal, which is fought as with any weapon, and only at what the tool's
-        // for, not so far off as G reaches
-        if let Some(gear) = self.game.held_gear()
-            && !self.game.has_target()
-            && !self.building.on
-            && let Ok(target) = self.gather_target(TOOL_REACH_M)
-            && Tool::for_yield(target.kind) == Some(gear.tool)
-        {
-            self.work_at(target, Some(gear), SWING_SECONDS, true);
+        // Not a blow at an animal, which is fought as with any weapon, and only with a tool, at
+        // what it's for; at anything else it says what that needs
+        let Some(gear) = self.game.held_gear().filter(|_| !self.game.has_target() && !self.building.on) else {
+            return;
+        };
+        match self.gather_target() {
+            Ok(target) if Tool::for_yield(target.kind) == Some(gear.tool) => self.work_at(target, gear),
+            // Earth said nothing of, there being so much of it under every swing
+            Ok(target) if target.kind != Yield::Earth => {
+                if let Some(swing) = tools::swing_a(target.kind) {
+                    let name = gear.tool.name().to_lowercase();
+                    self.game.say(format!("{swing} at that, not {} {name}.", tools::article(&name)));
+                }
+            }
+            Ok(_) => {}
+            Err(Some(why)) => self.game.say(why),
+            Err(None) => {}
         }
     }
 
-    /// What G would gather where the player's looking, no further than `reach_m`: or what's to be
+    /// What a tool would gather where the player's looking, as far as one reaches: or what's to be
     /// said for why there's nothing, if anything, as the tool the hardest of it needs
-    fn gather_target(&self, reach_m: f64) -> Result<Target, Option<String>> {
+    fn gather_target(&self) -> Result<Target, Option<String>> {
         let (eye, look) = self.eye_look();
         let vpm = self.world.voxels_per_meter as f64;
         // Stopping at reeds and flax, though they're walked through
-        let (hit, normal) = gather::raycast_by(&self.world, eye, look, reach_m * vpm, |m| !worldgen::is_passable(m) || crate::materials::is_crop(m)).ok_or(None)?;
+        let (hit, normal) = gather::raycast_by(&self.world, eye, look, TOOL_REACH_M * vpm, |m| !worldgen::is_passable(m) || crate::materials::is_crop(m)).ok_or(None)?;
         let block = self.block_of(hit);
         if let Some(piece) = self.bases.piece_at(block) {
             return Err(Some(if piece.kind.player_built() {
@@ -652,7 +656,9 @@ impl App {
             return Err(Some("There's nothing to gather there.".into()));
         }
         if let Some((tool, _)) = tools::needs(material) {
-            tools::can_gather(material, self.game.best_tool(tool)).map_err(Some)?;
+            // The tier of the one in hand if it's of the kind, else of the best carried
+            let held = self.game.held_gear().filter(|g| g.tool == tool).map(|g| g.tier);
+            tools::can_gather(material, held.or_else(|| self.game.best_tool(tool))).map_err(Some)?;
         }
         let tree = kind == Yield::Wood && gather::is_trunk(material);
         // A tree's struck anywhere up its trunk
@@ -660,37 +666,27 @@ impl App {
         Ok(Target { hit, normal, material, kind, tree, key })
     }
 
-    /// G held `dt` seconds more, `pressed` this frame: gathers what's looked at with the best tool
-    /// carried for it, or bare hands, as long as it's held at the same thing
-    pub(super) fn gather_hold(&mut self, dt: f64, pressed: bool) {
-        match self.gather_target(REACH_M) {
-            Ok(target) => {
-                let gear = Tool::for_yield(target.kind).and_then(|t| self.game.best_gear(t));
-                self.building.wait -= dt;
-                self.work_at(target, gear, dt, false);
-            }
-            Err(Some(why)) if pressed => self.game.say(why),
-            Err(_) => {}
-        }
-    }
-
-    /// Works out what's said under the crosshair about what G would gather where the player's
+    /// Works out what's said under the crosshair about what a tool would gather where the player's
     /// looking, for the HUD, if `shown`: nothing while building, nor at an animal, a chest or what's
     /// lying about, which say what to do with them themselves
     pub(super) fn update_prompt(&mut self, shown: bool) {
         self.building.prompt = if !shown || self.building.on || self.game.has_target() {
             None
         } else {
-            self.gather_target(REACH_M).ok().map(|t| Prompt { kind: t.kind, tree: t.tree, key: t.key, material: t.material, tool: tools::faster(t.kind, Tool::for_yield(t.kind).and_then(|tool| self.game.best_gear(tool))) })
+            let held = self.game.held_gear();
+            self.gather_target().ok().map(|t| {
+                let wanted = Tool::for_yield(t.kind);
+                let tool = tools::tool_line(t.kind, held, wanted.and_then(|tool| self.game.best_gear(tool)));
+                Prompt { kind: t.kind, tree: t.tree, key: t.key, material: t.material, held: held.is_some_and(|g| Some(g.tool) == wanted), tool }
+            })
         };
     }
 
-    /// `seconds` of work at `target` with `tool`, or bare hands, gathering it once it's done: a
-    /// blow struck now and then, its chips flying and its sound, and with `swing`, the tool in
-    /// hand's blow landing, one now
-    fn work_at(&mut self, target: Target, tool: Option<Gear>, seconds: f64, swing: bool) {
+    /// A blow of `gear`, the tool in hand, landing on `target`, gathering it once enough have: its
+    /// chips flying and its sound, and the ring round the crosshair filling
+    fn work_at(&mut self, target: Target, gear: Gear) {
         let Target { hit, normal, material, kind, tree, key } = target;
-        let Some(power) = tools::power(tool, kind) else {
+        let Some(power) = tools::power(Some(gear), kind) else {
             return;
         };
         // Not while the tree's coming down
@@ -698,54 +694,48 @@ impl App {
             return;
         }
         // An axe that fells a whole tree at a blow does so with its first
-        let tool = tool.filter(|g| Tool::for_yield(kind) == Some(g.tool));
-        let power = if tree && swing && tool.is_some_and(|g| g.perks.fell) { 1e6 } else { power };
+        let power = if tree && gear.perks.fell { 1e6 } else { power };
         // Quicker for the skill web's gathering, see skills::Stat::GatherSpeed
         let power = power * self.game.gather_speed();
         let vpm = self.world.voxels_per_meter as f64;
         let same = self.building.gathering.as_ref().is_some_and(|g| g.key == key && g.kind == kind);
         if !same {
             self.building.gathering = Some(Gathering { key, kind, done: 0.0 });
-            self.building.wait = 0.0;
         }
         let gathering = self.building.gathering.as_mut().unwrap();
-        gathering.done += seconds * power / gather::work_seconds(kind, tree);
+        gathering.done += SWING_SECONDS * power / gather::work_seconds(kind, tree);
         let done = gathering.done >= 1.0 - 1e-6;
         self.building.since_blow = 0.0;
         self.hint(
             Hint::Gather,
             "Gathering",
             vec![
-                "Keep holding G till the ring round the crosshair closes.".into(),
+                "Keep swinging till the ring round the crosshair closes.".into(),
                 "What you gather goes straight into your pack: see the panel at the top right.".into(),
-                format!("Bare hands gather most things. Tools are {:.0}–{:.1}× faster: craft them in I › Craft.", tools::SPEED[tools::CRUDE], tools::SPEED[tools::OBSIDIAN_TIER]),
+                "An axe for trees, a pickaxe for rock and ore, a shovel for clay, sand and earth. Better ones are quicker: craft them in I › Craft.".into(),
             ],
         );
-        if swing || self.building.wait <= 0.0 || done {
-            self.building.wait = BLOW_SECONDS;
-            // Chips flying off where it's struck: more from a tool's, with splinters of wood, dust
-            // and grit off stone, and clods of what's dug
-            let at = Vector3::new(hit[0] as f64 + 0.5 + normal[0] as f64, hit[1] as f64 + 0.5 + normal[1] as f64, hit[2] as f64 + 0.5 + normal[2] as f64);
-            let bits: Vec<u8> = match (tool.is_some(), kind) {
-                (false, _) => vec![material; 3],
-                (true, Yield::Wood) => vec![material, material, worldgen::material::DEAD_WOOD, material, worldgen::material::DEAD_WOOD],
-                (true, Yield::Stone | Yield::Ore | Yield::Cut) => vec![material, worldgen::material::GRAVEL, material, worldgen::material::GRAVEL, worldgen::material::STONE, material],
-                (true, _) => vec![material; 5],
-            };
-            self.game.debris(at, &bits, vpm);
-            let origin = Vector3::new(self.world.origin[0] as f64, self.world.origin[1] as f64, 0.0);
-            let sound = match kind {
-                Yield::Wood => audio::Sound::Chop,
-                Yield::Stone | Yield::Ore | Yield::Cut => audio::Sound::Mine,
-                _ => audio::Sound::Dig,
-            };
-            // A better tool rings a little brighter
-            let pitch = 0.94 + 0.05 * tool.map_or(0.0, |g| g.tier as f32);
-            self.play_at(sound, Some((at + origin).into()), if tool.is_some() { 0.9 } else { 0.8 }, pitch);
-        }
+        // Chips flying off where it's struck: splinters of wood, dust and grit off stone, and clods
+        // of what's dug
+        let at = Vector3::new(hit[0] as f64 + 0.5 + normal[0] as f64, hit[1] as f64 + 0.5 + normal[1] as f64, hit[2] as f64 + 0.5 + normal[2] as f64);
+        let bits: Vec<u8> = match kind {
+            Yield::Wood => vec![material, material, worldgen::material::DEAD_WOOD, material, worldgen::material::DEAD_WOOD],
+            Yield::Stone | Yield::Ore | Yield::Cut => vec![material, worldgen::material::GRAVEL, material, worldgen::material::GRAVEL, worldgen::material::STONE, material],
+            _ => vec![material; 5],
+        };
+        self.game.debris(at, &bits, vpm);
+        let origin = Vector3::new(self.world.origin[0] as f64, self.world.origin[1] as f64, 0.0);
+        let sound = match kind {
+            Yield::Wood => audio::Sound::Chop,
+            Yield::Stone | Yield::Ore | Yield::Cut => audio::Sound::Mine,
+            _ => audio::Sound::Dig,
+        };
+        // A better tool rings a little brighter
+        let pitch = 0.94 + 0.05 * gear.tier as f32;
+        self.play_at(sound, Some((at + origin).into()), 0.9, pitch);
         if done {
             self.building.gathering = None;
-            self.gather_done(target, tool);
+            self.gather_done(target, gear);
         }
     }
 
@@ -763,11 +753,11 @@ impl App {
         }
     }
 
-    /// Takes what `target` is out of the world, once it's been worked at enough, with `gear` or
-    /// bare hands: the whole tree for a tree's trunk, coming down, a crop where it grows, otherwise
-    /// the block it's in, and with a wide swing the blocks either side, into the pack, twice over now
-    /// and then with a lucky tool, smelted with one that smelts
-    fn gather_done(&mut self, target: Target, gear: Option<Gear>) {
+    /// Takes what `target` is out of the world, once it's been worked at enough with `gear`: the
+    /// whole tree for a tree's trunk, coming down, a crop where it grows, otherwise the block it's
+    /// in, and with a wide swing the blocks either side, into the pack, twice over now and then with
+    /// a lucky tool, smelted with one that smelts
+    fn gather_done(&mut self, target: Target, gear: Gear) {
         let Target { hit, normal, tree, kind, .. } = target;
         let origin = Vector3::new(self.world.origin[0] as f64, self.world.origin[1] as f64, 0.0);
         let at = Vector3::new(hit[0] as f64 + 0.5 + normal[0] as f64, hit[1] as f64 + 0.5 + normal[1] as f64, hit[2] as f64 + 0.5 + normal[2] as f64);
@@ -784,7 +774,7 @@ impl App {
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let luck = bases::hash3(hit[0] as u32, hit[1] as u32, (hit[2] as u32) ^ now);
-        let twice = gear.is_some_and(|g| (luck >> 8) as f64 / 16_777_216.0 < g.perks.double);
+        let twice = ((luck >> 8) as f64 / 16_777_216.0) < gear.perks.double;
         let mut gives = Materials::default();
         let mut cut = gather::Cut::new();
         let mut material = None;
@@ -800,7 +790,7 @@ impl App {
             let local = hit.map(|v| v.div_euclid(BLOCK));
             let mut blocks = vec![local];
             // A wide swing takes the blocks either side of the one struck, across the face
-            if gear.is_some_and(|g| g.perks.wide) {
+            if gear.perks.wide {
                 let (_, look) = self.eye_look();
                 let side = if normal[2] != 0 { if look.x.abs() > look.y.abs() { [0, 1, 0] } else { [1, 0, 0] } } else { [normal[1].abs(), normal[0].abs(), 0] };
                 blocks.push([local[0] + side[0], local[1] + side[1], local[2]]);
@@ -826,7 +816,7 @@ impl App {
             gives.add(again);
             self.building.popups.push(Popup { text: "Twice the yield!".into(), color: Color32::from_rgb(255, 205, 110), age: 0.0 });
         }
-        if gear.is_some_and(|g| g.perks.smelt) {
+        if gear.perks.smelt {
             gives = crate::materials::smelted(gives);
         }
         if gives.is_empty() {
@@ -1177,8 +1167,8 @@ fn boxed(painter: &egui::Painter, at: Pos2, text: &str, size: f32, color: Color3
     painter.galley(corner, galley, color);
 }
 
-/// What's carried to build with, under the clock, each with what it's for; what G does at what's
-/// looked at, under the crosshair, and a ring round it filling as it's gathered, what it gave
+/// What's carried to build with, under the clock, each with what it's for; what a tool does at
+/// what's looked at, under the crosshair, and a ring round it filling as it's gathered, what it gave
 /// rising off it; a first-time hint, at the left; and in building, the pieces to pick from with
 /// what each costs, and the outline of `ghost`, where the one picked would go
 pub fn hud(building: &Building, bases: &Bases, ghost: Option<&Ghost>, gate: Option<bool>, world: &World, ctx: &egui::Context, view: &combat::View) {
@@ -1212,10 +1202,10 @@ pub fn hud(building: &Building, bases: &Bases, ghost: Option<&Ghost>, gate: Opti
         y += if full { row } else { small };
     }
     // How far through what's being gathered, as a ring round the crosshair in the colour of what
-    // it gives, fading once it's left off
-    let working = building.gathering.as_ref().filter(|_| building.since_blow < 1.0);
+    // it gives, kept up between blows and fading once they've stopped
+    let working = building.gathering.as_ref().filter(|_| building.since_blow < 1.6);
     if let Some(g) = working {
-        let fade = (1.0 - (building.since_blow as f32 - 0.4).max(0.0) / 0.6).clamp(0.0, 1.0);
+        let fade = (1.0 - (building.since_blow as f32 - 1.0).max(0.0) / 0.6).clamp(0.0, 1.0);
         let fraction = g.done.clamp(0.0, 1.0) as f32;
         let radius = 22.0;
         let points: Vec<Pos2> = (0..=48).map(|k| k as f32 / 48.0 * fraction * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2).map(|a| c + vec2(a.cos(), a.sin()) * radius).collect();
@@ -1225,7 +1215,7 @@ pub fn hud(building: &Building, bases: &Bases, ghost: Option<&Ghost>, gate: Opti
         painter.add(egui::Shape::line(points, Stroke::new(5.0f32, light.gamma_multiply(fade))));
         painter.text(c + vec2(0.0, -radius - 14.0), Align2::CENTER_CENTER, format!("{:.0}%", fraction * 100.0), FontId::proportional(12.0), Color32::from_white_alpha((200.0 * fade) as u8));
     }
-    // What G does at what's looked at, and what a tool does or would do for it
+    // What the tool for what's looked at does there, and whether it's in hand
     if let Some(p) = &building.prompt {
         let res = crate::materials::res_of(p.material).map(|r| r.name());
         let (verb, gives) = match (p.kind, p.tree) {
@@ -1239,11 +1229,13 @@ pub fn hud(building: &Building, bases: &Bases, ghost: Option<&Ghost>, gate: Opti
             (Yield::Plant, _) => (["cut", "Cutting"], res),
             _ => (["dig earth", "Digging earth"], None),
         };
-        let busy = working.is_some_and(|g| g.key == p.key && building.since_blow < 0.3);
+        let busy = working.is_some_and(|g| g.key == p.key && building.since_blow < 0.8);
+        // The tool for it in hand, the attack's key swings it; otherwise which tool to swing
+        let how = if p.held { bindings::key(Action::Attack) } else { tools::swing_a(p.kind).unwrap_or_default() };
         let line = match (busy, gives) {
             (true, _) => format!("{}…", verb[1]),
-            (false, Some(gives)) => format!("Hold {} — {} ({gives})", bindings::key(Action::Gather), verb[0]),
-            (false, None) => format!("Hold {} — {} (gives nothing)", bindings::key(Action::Gather), verb[0]),
+            (false, Some(gives)) => format!("{how} — {} ({gives})", verb[0]),
+            (false, None) => format!("{how} — {} (gives nothing)", verb[0]),
         };
         let at = c + vec2(0.0, 36.0);
         if gives.is_some() {
@@ -1370,7 +1362,7 @@ pub fn hud(building: &Building, bases: &Bases, ghost: Option<&Ghost>, gate: Opti
         y += 26.0;
     }
     painter.text(pos2(x, y + 16.0), Align2::LEFT_CENTER, format!("{} build  ·  {} take down  ·  {} tab", key(Action::Place), key(Action::TakeDown), key(Action::NextTab)), FontId::proportional(12.5), crate::theme::WEAK);
-    painter.text(pos2(x, y + 34.0), Align2::LEFT_CENTER, format!("{} turn  ·  Wheel pick  ·  {} mend  ·  {} gather", key(Action::Turn), key(Action::Mend), key(Action::Gather)), FontId::proportional(12.5), crate::theme::WEAK);
+    painter.text(pos2(x, y + 34.0), Align2::LEFT_CENTER, format!("{} turn  ·  Wheel pick  ·  {} mend", key(Action::Turn), key(Action::Mend)), FontId::proportional(12.5), crate::theme::WEAK);
 
     // Where it'd go: a box round it, green if it can, red if not, and why not
     let Some(ghost) = ghost else {
@@ -1860,15 +1852,16 @@ impl App {
                     .unwrap_or(0.0);
                 let eye = foot + Vector3::new(side.cos(), side.sin(), 0.0) * 2.4 * vpm + Vector3::new(0.0, 0.0, 1.6 * vpm);
                 self.look_from(eye, foot + Vector3::new(0.0, 0.0, 1.2 * vpm));
-                println!("frame {frame}: by a tree {height:.1} m tall at {:.0}, {:.0}, carrying {:?}", (foot.x + origin.x) / vpm, (foot.y + origin.y) / vpm, self.bases.materials);
+                // The axe a new player starts with in hand
+                self.tool_in_hand(Tool::Hatchet, tools::CRUDE);
+                println!("frame {frame}: by a tree {height:.1} m tall at {:.0}, {:.0}, carrying {:?}, {:?} in hand", (foot.x + origin.x) / vpm, (foot.y + origin.y) / vpm, self.bases.materials, self.game.held_tool());
             }
-            // G held at it, bare handed, till it comes down
-            ("chop", f) if (30..=150).contains(&f) && self.building.felling.falls.is_empty() && self.building.phase == 0 => {
-                if !self.building.felling.busy() {
-                    self.gather_hold(1.0 / 30.0, f == 30);
-                }
+            // The axe swung at it till it comes down
+            ("chop", f) if (30..=300).contains(&f) && self.building.felling.falls.is_empty() && self.building.phase == 0 => {
+                let swing = !self.building.felling.busy();
+                self.script_controls = combat::Controls { attack: swing, holding: swing, ..Default::default() };
                 if f % 24 == 6 {
-                    println!("frame {frame}: holding G, {:.0}% through, {}, carrying {:?}", self.building.gathering.as_ref().map_or(0.0, |g| g.done * 100.0), self.last_popup(), self.bases.materials);
+                    println!("frame {frame}: swinging the axe, blows landed {}, {:.0}% through, {}, carrying {:?}", self.game.swings_landed(), self.building.gathering.as_ref().map_or(0.0, |g| g.done * 100.0), self.last_popup(), self.bases.materials);
                 }
             }
             // Once it's falling, seen from off to its side, a shot every few frames as it comes down
@@ -1916,13 +1909,15 @@ impl App {
             ("mine", f) if (20..=320).contains(&f) => {
                 let (eye, look) = self.eye_look();
                 let hit = gather::raycast(&self.world, eye, look, REACH_M * vpm).map(|(v, _)| self.world.material_at(v[0], v[1], v[2]));
-                // Bare hands at first, then with a pickaxe, quicker, see tools.rs
-                if f == 170 {
-                    self.game.give_tool(Tool::Pickaxe, tools::CRUDE);
+                // The shovel through earth, the pickaxe once it's down to stone, see tools.rs
+                if let Some(tool) = hit.and_then(|m| Tool::for_yield(gather::yield_of(m)))
+                    && self.game.held_tool().map(|(t, _)| t) != Some(tool)
+                {
+                    self.tool_in_hand(tool, tools::CRUDE);
                 }
-                self.gather_hold(1.0 / 30.0, f == 20);
+                self.script_controls = combat::Controls { attack: true, holding: true, ..Default::default() };
                 if f % 48 == 0 {
-                    println!("frame {frame}: struck {:?}, {}, carrying {:?}", hit, self.last_popup(), self.bases.materials);
+                    println!("frame {frame}: struck {:?} with {:?}, {}, carrying {:?}", hit, self.game.held_tool(), self.last_popup(), self.bases.materials);
                 }
             }
             // What gathering and building say to a new player, see gather_script()
@@ -2101,8 +2096,7 @@ impl App {
             let back = Vector3::new(from.x - at.x, from.y - at.y, 0.0).normalize();
             let eye = if from.z - at.z > vpm { at + back * 0.5 * vpm + Vector3::new(0.0, 0.0, 1.7 * vpm) } else { at + (from - at).normalize() * 2.3 * vpm };
             app.look_from(eye, at);
-            app.game.give_tool(tool, grade);
-            app.game.select_family(tool.family());
+            app.tool_in_hand(tool, grade);
             println!("frame {frame}: a {} {} in hand {:?}, at {:.1}, {:.1}, {:.1} m, carrying {:?}", tools::TIERS[grade], tool.name(), app.game.held_tool(), (at.x + origin.x) / vpm, (at.y + origin.y) / vpm, at.z / vpm, app.bases.materials);
         };
         let swinging = |f: usize, from: usize, to: usize| f > from + 10 && f < to - 10;
@@ -2148,6 +2142,14 @@ impl App {
         }
     }
 
+    /// For the scripts: a `tool` of at least `tier` in hand, given one if none's carried
+    fn tool_in_hand(&mut self, tool: Tool, tier: usize) {
+        if self.game.best_gear(tool).is_none_or(|g| g.tier < tier) {
+            self.game.give_tool(tool, tier);
+        }
+        self.game.hold_tool(tool);
+    }
+
     /// What was last gathered, as it rose off the crosshair, for the scripts to say
     fn last_popup(&self) -> &str {
         self.building.popups.last().map_or("", |p| p.text.as_str())
@@ -2175,10 +2177,11 @@ impl App {
     }
 
     /// See bases_script(): `gather`, played at `--step 0.0333` with `--set gui=1`, as a new player
-    /// would first meet gathering and building, a shot of each thing the HUD says: bare handed at a
-    /// tree, what G does there, the ring filling as it's held and the first hint, the wood rising
-    /// off it and the hint about wood; at bare rock with a pickaxe carried, and at clay; then into
-    /// building, its hint and the pieces with what they cost, and one picked that can't be afforded
+    /// would first meet gathering and building, a shot of each thing the HUD says: at a tree with a
+    /// weapon in hand and then the axe, the ring filling blow by blow and the first hint, the wood
+    /// rising off it and the hint about wood; at bare rock with the pickaxe in hand, and at clay
+    /// with it still; then into building, its hint and the pieces with what they cost, and one
+    /// picked that can't be afforded
     fn gather_script(&mut self, frame: usize) {
         let vpm = self.world.voxels_per_meter as f64;
         let feet = self.player.as_ref().map_or(camera_to_voxels(self.camera.position, self.world.size), |p| p.position);
@@ -2209,45 +2212,55 @@ impl App {
                 self.look_from(eye, foot + Vector3::new(0.0, 0.0, 1.2 * vpm));
                 println!("frame {frame}: by a tree {height:.1} m tall");
             }
+            // With the first weapon in hand, as a new player starts, the prompt saying to take the
+            // axe in hand
             40 => {
                 say(self, "looking at a tree");
-                self.shoot_soon("what G does at a tree");
+                self.shoot_soon("what's said at a tree, the axe not in hand");
             }
-            // Held at it till it comes down, bare handed
-            f if (50..=150).contains(&f) && (f == 50 || self.building.gathering.is_some()) => {
-                self.gather_hold(1.0 / 30.0, f == 50);
-                if f == 95 {
-                    say(self, "half way");
+            45 => self.tool_in_hand(Tool::Hatchet, tools::CRUDE),
+            // Swung at it till it comes down
+            f if (50..=200).contains(&f) && self.building.felling.falls.is_empty() && !self.building.felling.busy() && self.bases.materials.wood == 0 => {
+                self.script_controls = combat::Controls { attack: true, holding: true, ..Default::default() };
+                if f == 60 {
+                    say(self, "the axe in hand");
+                    self.shoot_soon("what's said at a tree, the axe in hand");
+                }
+                if self.building.gathering.as_ref().is_some_and(|g| g.done > 0.3) && self.building.mark == 0 {
+                    self.building.mark = f;
+                    say(self, "a blow landed");
                     self.shoot_soon("the ring filling, and the first hint");
                 }
             }
-            146 => {
+            f if (50..230).contains(&f) && self.bases.materials.wood > 0 && self.building.phase == 0 => {
+                self.building.phase = 1;
                 say(self, "felled");
                 self.shoot_soon("the wood rising off it");
             }
-            200 => {
+            230 => {
                 say(self, "the hint after");
                 self.shoot_soon("the hint about wood");
             }
-            // Bare rock with a pickaxe carried
-            210 => match self.find_clay(feet, "bare").or_else(|| self.find_clay(feet, "stone")) {
+            // Bare rock with the pickaxe in hand
+            240 => match self.find_clay(feet, "bare").or_else(|| self.find_clay(feet, "stone")) {
                 Some((at, from)) => {
-                    self.game.give_tool(Tool::Pickaxe, tools::CRUDE);
+                    self.tool_in_hand(Tool::Pickaxe, tools::CRUDE);
                     self.look_close(at, from);
                 }
                 None => println!("frame {frame}: no bare stone near"),
             },
-            240 => {
+            270 => {
                 say(self, "looking at rock");
-                self.shoot_soon("what G does at rock, a pickaxe carried");
+                self.shoot_soon("what's said at rock, the pickaxe in hand");
             }
-            250 => match self.find_clay(feet, "beach") {
+            // Clay with the pickaxe still in hand
+            275 => match self.find_clay(feet, "beach") {
                 Some((at, from)) => self.look_close(at, from),
                 None => println!("frame {frame}: no clay near"),
             },
-            280 => {
+            285 => {
                 say(self, "looking at clay");
-                self.shoot_soon("what G does at clay");
+                self.shoot_soon("what's said at clay, the shovel not in hand");
             }
             // Into building, looking at open ground, a fireplace picked with no stone
             290 => {
@@ -2411,7 +2424,8 @@ mod tests {
         assert_eq!(shortfall(Kind::LampPost.cost(), Materials::new(1, 9, 9).with(Res::Iron, 1)), Some(("1 iron, 1 glass".to_owned(), Res::Iron.from())));
         // The first few say what they're for and where they're got
         for r in &Res::ALL[..ALWAYS] {
-            assert!(!r.uses().is_empty() && r.from().starts_with("hold G"), "{r:?}");
+            assert!(!r.uses().is_empty() && r.from().starts_with("swing a"), "{r:?}");
+            assert!(!r.from().contains(" G "), "{r:?}");
         }
     }
 
@@ -2425,21 +2439,39 @@ mod tests {
         }
     }
 
-    // Everything there is to build can be paid for from what bare hands gather, each piece in
-    // seconds of holding G, even counting the smallest tree's wood
+    /// Blows of a common `tool` of `tier` it takes to gather what yields `y`, a whole tree with
+    /// `tree`, as App::work_at() counts them
+    fn blows(tool: Tool, tier: usize, y: Yield, tree: bool) -> Option<f64> {
+        let gear = Gear { tool, tier, rarity: 0, perks: tools::Perks::default() };
+        let power = tools::power(Some(gear), y)?;
+        Some((gather::work_seconds(y, tree) / (SWING_SECONDS * power) - 1e-6).ceil())
+    }
+
+    // Everything there is to build of wood, stone and clay can be paid for with the stone axe,
+    // pickaxe and shovel a new player starts with, each piece in a handful of blows, even counting
+    // the smallest tree's wood; bare hands gather none of it
     #[test]
-    fn every_piece_is_gathered_bare_handed_in_seconds() {
+    fn every_piece_is_gathered_with_the_first_tools_in_a_few_blows() {
         let smallest_tree = 2.0;
+        // A stone axe fells a tree in three blows, a stone pickaxe breaks stone in two, a stone
+        // shovel digs clay in two and earth in one
+        assert_eq!(blows(Tool::Hatchet, tools::CRUDE, Yield::Wood, true), Some(3.0));
+        assert_eq!(blows(Tool::Pickaxe, tools::CRUDE, Yield::Stone, false), Some(2.0));
+        assert_eq!(blows(Tool::Spade, tools::CRUDE, Yield::Clay, false), Some(2.0));
+        assert_eq!(blows(Tool::Spade, tools::CRUDE, Yield::Earth, false), Some(1.0));
+        // And never with the wrong one
+        assert_eq!(blows(Tool::Pickaxe, tools::OBSIDIAN_TIER, Yield::Wood, true), None);
+        assert_eq!(blows(Tool::Hatchet, tools::OBSIDIAN_TIER, Yield::Clay, false), None);
         // The pieces of wood, stone and clay alone: the rest are of what's got further on
         for kind in Kind::ALL.into_iter().filter(|k| k.cost().parts().iter().all(|(r, _)| Res::ALL[..ALWAYS].contains(r))) {
             let m = kind.cost();
             let [wood, stone, clay] = [m.wood, m.stone, m.clay].map(f64::from);
-            let seconds = (wood / smallest_tree).ceil() * gather::work_seconds(Yield::Wood, true)
-                + (stone / gather::PER_BLOCK as f64).ceil() * gather::work_seconds(Yield::Stone, false)
-                + (clay / gather::PER_BLOCK as f64).ceil() * gather::work_seconds(Yield::Clay, false);
-            assert!(seconds <= 10.0, "{kind:?} takes {seconds} s");
+            let count = (wood / smallest_tree).ceil() * blows(Tool::Hatchet, tools::CRUDE, Yield::Wood, true).unwrap()
+                + (stone / gather::PER_BLOCK as f64).ceil() * blows(Tool::Pickaxe, tools::CRUDE, Yield::Stone, false).unwrap()
+                + (clay / gather::PER_BLOCK as f64).ceil() * blows(Tool::Spade, tools::CRUDE, Yield::Clay, false).unwrap();
+            assert!(count <= 16.0, "{kind:?} takes {count} blows");
             for (y, n) in [(Yield::Wood, wood), (Yield::Stone, stone), (Yield::Clay, clay)] {
-                assert!(n == 0.0 || tools::power(None, y).is_some(), "{kind:?}: {y:?} by hand");
+                assert!(n == 0.0 || tools::power(None, y).is_none(), "{kind:?}: {y:?} by hand");
             }
         }
     }
