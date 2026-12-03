@@ -108,19 +108,7 @@ impl Hull {
     /// How far from `from` to `to`, 0-1, the line first comes within `pad` of it, and whether
     /// what it meets there is its head
     pub fn ray(&self, from: V, to: V, pad: f64) -> Option<(f64, bool)> {
-        let length = (to - from).norm();
-        let way = (to - from).try_normalize(1e-9)?;
-        let mut first: Option<(f64, bool)> = None;
-        for c in &self.shapes {
-            if let Some(t) = c.met(from, way, pad).filter(|&t| t <= length) {
-                // The head over what it's on, where they meet
-                let better = first.is_none_or(|(f, head)| t < f - 1e-6 || (t <= f + 1e-6 && c.head && !head));
-                if better {
-                    first = Some((t, c.head));
-                }
-            }
-        }
-        first.map(|(t, head)| (t / length.max(1e-9), head))
+        ray_over(&self.shapes, from, to, pad)
     }
 
     /// The point of it nearest `p`, on its outside, how far that is from `p`, 0 if `p`'s inside
@@ -154,6 +142,24 @@ impl Hull {
         }
         best
     }
+}
+
+/// How far from `from` to `to`, 0-1, the line first comes within `pad` of any of `shapes`, and
+/// whether what it meets there is a head
+fn ray_over(shapes: &[Capsule], from: V, to: V, pad: f64) -> Option<(f64, bool)> {
+    let length = (to - from).norm();
+    let way = (to - from).try_normalize(1e-9)?;
+    let mut first: Option<(f64, bool)> = None;
+    for c in shapes {
+        if let Some(t) = c.met(from, way, pad).filter(|&t| t <= length) {
+            // The head over what it's on, where they meet
+            let better = first.is_none_or(|(f, head)| t < f - 1e-6 || (t <= f + 1e-6 && c.head && !head));
+            if better {
+                first = Some((t, c.head));
+            }
+        }
+    }
+    first.map(|(t, head)| (t / length.max(1e-9), head))
 }
 
 /// The nearest points of the line from `a` to `b` and that from `c` to `d`, on each
@@ -437,13 +443,31 @@ fn shaped(look: Look, frame: usize) -> Vec<Capsule> {
 
 /// The capsules of `look` in frame `frame`, see shaped(), worked out the first time they're wanted
 fn frame_hull(look: Look, frame: usize) -> &'static [Capsule] {
-    static MADE: OnceLock<Vec<OnceLock<Vec<Capsule>>>> = OnceLock::new();
+    framed(look, frame).map_or(&[], |f| &f.0)
+}
+
+/// The capsules of `look` in frame `frame`, and the middle of a ball round them all and how far
+/// it reaches, in meters, worked out the first time they're wanted, see shaped()
+fn framed(look: Look, frame: usize) -> Option<&'static (Vec<Capsule>, V, f64)> {
+    static MADE: OnceLock<Vec<OnceLock<(Vec<Capsule>, V, f64)>>> = OnceLock::new();
     let made = MADE.get_or_init(|| (0..Look::ALL.len() * FRAMES).map(|_| OnceLock::new()).collect());
-    let Some(k) = Look::ALL.iter().position(|&l| l == look) else {
-        return &[];
-    };
+    // Which of Look::ALL it is, by how it's numbered, found once rather than every time
+    static PLACES: OnceLock<Vec<usize>> = OnceLock::new();
+    let places = PLACES.get_or_init(|| {
+        let mut out = vec![usize::MAX; Look::ALL.iter().map(|&l| l as usize + 1).max().unwrap_or(0)];
+        for (k, &l) in Look::ALL.iter().enumerate() {
+            out[l as usize] = k;
+        }
+        out
+    });
+    let k = places.get(look as usize).copied().filter(|&k| k != usize::MAX)?;
     let frame = frame.min(FRAMES - 1);
-    made[k * FRAMES + frame].get_or_init(|| shaped(look, frame))
+    Some(made[k * FRAMES + frame].get_or_init(|| {
+        let shapes = shaped(look, frame);
+        let middle = shapes.iter().map(|c| c.a + c.b).sum::<V>() / (2 * shapes.len()).max(1) as f64;
+        let reach = shapes.iter().map(|c| (c.a - middle).norm().max((c.b - middle).norm()) + c.r).fold(0.0, f64::max);
+        (shapes, middle, reach)
+    }))
 }
 
 /// The capsules of jointed boss `rig` with the middle of its feet at `position`, in voxels, turned
@@ -511,7 +535,27 @@ impl Animal {
                 return None;
             }
         }
+        // Most are drawn in frames: the shot brought into the frame's own meters, so its capsules
+        // are met as they're kept, none of them moved
+        if self.in_frames() {
+            let (frame, position, rotation, scale) = self.placement(vpm as u32);
+            let k = scale * self.look.resolution();
+            if let Some((shapes, middle, reach)) = framed(self.look, frame).filter(|f| !f.0.is_empty()) {
+                let back = rotation.inverse();
+                let (from, to, pad) = (back * (from - position) / k, back * (to - position) / k, pad / k);
+                if Capsule::new(from, to, 0.0, false).gap(*middle) > reach + pad {
+                    return None;
+                }
+                return ray_over(shapes, from, to, pad);
+            }
+        }
         self.hull(vpm).ray(from, to, pad)
+    }
+
+    /// Whether it's drawn in frames of its own shapes, see shaped(), rather than in jointed pieces
+    /// or along a spine
+    fn in_frames(&self) -> bool {
+        self.dragon.is_none() && self.winged.is_none() && self.boss.as_ref().is_none_or(|b| b.rig.is_none() && b.coils.is_none() && b.kraken.is_none()) && crate::serpents::kind(self.look).is_none()
     }
 
     /// Whether it's within `within` voxels of `p` anywhere
@@ -881,5 +925,51 @@ mod tests {
         for (p, r) in [(V::new(1.0, 0.0, 0.0), 0.2), (V::new(-1.0, 0.0, 0.0), 0.3), (V::new(0.0, 0.4, 0.1), 0.1)] {
             assert!((p - fitted.spine_near(p)).norm() + r <= fitted.r + 1e-9);
         }
+    }
+
+    /// What working out where shots strike costs in a busy fight: fourteen skeletons in a pack and
+    /// sixty shots flying through and past them, a frame's worth, about a tenth of a millisecond,
+    /// beside a hundredth for a ball round each one's middle. Run with --ignored --nocapture to see
+    /// it.
+    #[test]
+    #[ignore]
+    fn shots_at_a_pack_cost_little() {
+        let vpm = 8.0;
+        let world = open_ground(48, 8);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = V::new(24.0, 24.0, 4.0) * vpm;
+        let pack = crate::animals::spawn_pack(&world, &dry, &[Look::Skeleton; 14], feet + V::new(0.0, 10.0, 0.0) * vpm, crate::animals::PACK_SPREAD, 3);
+        let eye = feet + V::new(0.0, 0.0, 1.6) * vpm;
+        let shots: Vec<(V, V)> = (0..60)
+            .map(|k| {
+                let a = (k as f64 / 60.0 - 0.5) * 0.6;
+                let at = eye + V::new(a.sin(), a.cos(), -0.02 * (k % 5) as f64) * (4.0 + 0.15 * k as f64) * vpm;
+                (at, at + V::new(a.sin(), a.cos(), 0.0) * 60.0 / 60.0 * vpm)
+            })
+            .collect();
+        let frames = 2000;
+        let t = std::time::Instant::now();
+        let mut hits = 0;
+        for _ in 0..frames {
+            for &(from, to) in &shots {
+                for a in &pack {
+                    hits += a.struck_along(from, to, 0.08 * vpm, vpm).is_some() as usize;
+                }
+            }
+        }
+        let each = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        // Beside a ball round each one's middle, as it was
+        let t = std::time::Instant::now();
+        let mut balls = 0;
+        for _ in 0..frames {
+            for &(from, to) in &shots {
+                for a in &pack {
+                    balls += (Capsule::new(from, to, 0.0, false).gap(a.center(vpm as u32)) < a.body().1 * vpm * 1.1) as usize;
+                }
+            }
+        }
+        let was = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        println!("{} skeletons, {} shots: {each:.4} ms a frame, {} hits a frame; {was:.4} ms and {} hits as balls", pack.len(), shots.len(), hits / frames, balls / frames);
+        assert!(each < 0.2, "{each:.4} ms a frame");
     }
 }

@@ -505,6 +505,10 @@ pub(super) fn power_way(power: Power) -> PowerWay {
     }
 }
 
+/// How near a power aimed along the crosshair has to pass what it's aimed at to go for it, in
+/// meters, a little past where it's drawn, so one in a pack's aimed at rather than past
+const POWER_PAD: f64 = 0.2;
+
 impl Combat {
     /// Where a line from `from` along `way`, `reach` meters long, first meets something: the
     /// ground, a wall, or an animal, which, or where it ends
@@ -514,7 +518,7 @@ impl Combat {
         let mut t = solid_along(arena.world, from, far).unwrap_or(1.0);
         let mut who = None;
         for (i, animal) in arena.animals.iter().enumerate().filter(|(_, a)| a.health > 0.0 && !a.look.is_pet()) {
-            if let Some((hit, _)) = animal.struck_along(from, far, 0.0, vpm)
+            if let Some((hit, _)) = animal.struck_along(from, far, POWER_PAD * vpm, vpm)
                 && hit < t
             {
                 t = hit;

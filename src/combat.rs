@@ -2407,7 +2407,7 @@ const BASE_CRIT: f64 = 1.5;
 /// How much further out from what a creature's drawn as an arrow, a bolt or a ball strikes it, and
 /// a spell, in meters, for how thick they are, see animals::hitbox
 const SHOT_PAD: f64 = 0.08;
-const SPELL_PAD: f64 = 0.2;
+const SPELL_PAD: f64 = 0.15;
 /// How much further a beam strikes, and a whip's crack, in meters
 const BEAM_PAD: f64 = 0.1;
 
