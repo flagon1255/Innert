@@ -108,7 +108,8 @@ layout(set = 3, binding = 8) uniform View {
     // see sky_tint() in src\main.rs
     vec4 realmSky[2];
     // Fine detail, see detailHit(): x how far in meters voxels are split four ways each way, y how
-    // far two ways, past which they're whole
+    // far two ways, past which they're whole, z: what to leave out or show for checking it, w: 1 if
+    // it's on at all
     vec4 detail;
 } view;
 
@@ -828,6 +829,10 @@ int g_detail_left = 0;
 // of a crown to let the light in
 const int DETAIL_VOXELS = 6;
 const int DETAIL_SUN_VOXELS = 3;
+// Set when the ray from the camera went through a gap between leaves: the sun seen through one is
+// dimmed, as a gap far narrower than a pixel would only let a glint of it through, and as a speck as
+// bright as the sun the bloom spreads into a grid of dots, see post.comp
+bool g_leaf_gap = false;
 // The sub-voxels of the voxel last hit in them, for its shadows, see fineShadow()
 uvec2 g_fine_mask = uvec2(0);
 const uint FINE_HIT = 0x80000000u;
@@ -1193,8 +1198,10 @@ uint detailHit(uint cell, uvec3 coord, ivec3 shift, vec3 origin, vec3 dir, vec3 
     mask = halveMask(mask);
     ivec3 sub;
     uint sub_axis;
-    if (!fineSteps(mask, vec3(coord), origin, dir, inv_dir, sgn_dir, enter, axis, t, sub, sub_axis))
-    return 0u;
+    if (!fineSteps(mask, vec3(coord), origin, dir, inv_dir, sgn_dir, enter, axis, t, sub, sub_axis)) {
+        g_leaf_gap = g_leaf_gap || leaf;
+        return 0u;
+    }
     if (leaf)
     open = detailOpen(ivec3(coord), cell, false);
     // The face of the sub-voxel hit, facing back along the ray
@@ -3411,6 +3418,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
     uint material = 0;
     g_detail = (pc.flags & FLAG_DETAIL) != 0u;
     g_detail_left = DETAIL_VOXELS;
+    g_leaf_gap = false;
     for (uint k = 0;; k++) {
         solid = trace(origin + dir * through, dir, false, far - through, hit, steps);
         hit.t += through;
@@ -3502,7 +3510,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         } else {
             distance = -1;
             guide.w = 6;
-            return skyColor(dir) + sunDisc(dir) + realmNight(dir);
+            return skyColor(dir) + sunDisc(dir) * (g_leaf_gap ? 0.12 : 1.0) + realmNight(dir);
         }
     } else {
         distance = hit.t;

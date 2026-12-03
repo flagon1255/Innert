@@ -76,6 +76,9 @@ const float SOFTEST = 1.5;
 layout(set = 1, binding = 2) uniform View {
     mat4 pixelToRay;
     mat4 previousWorldToPixel;
+    // What only traverse.comp reads, see View there, then its fine detail: w 1 when it's on
+    vec4 unused[8];
+    vec4 detail;
 } view;
 
 layout(push_constant) uniform PushConstants {
@@ -679,8 +682,11 @@ void radial(ivec2 q) {
     float sum = 0;
     float weights = 0;
     float w = 1;
+    // With fine detail, each pixel's steps start a different part of a step along, so the sky seen
+    // through the many small gaps between leaves smears into a glow rather than a grid of dots
+    float start = view.detail.w > 0.5 ? fract(52.9829189 * fract(dot(vec2(q), vec2(0.06711056, 0.00583715)))) : 0.0;
     for (int k = 0; k < 16; k++) {
-        sum += sampleImage(!fine, vec2(q) + stride * float(k), size).r * w;
+        sum += sampleImage(!fine, vec2(q) + stride * (float(k) + start), size).r * w;
         weights += w;
         w *= fine ? 1.0 : 0.9;
     }

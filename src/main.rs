@@ -881,7 +881,8 @@ struct View {
     realm: [f32; 4],
     realm_sky: [[f32; 4]; 2],
     /// Fine detail: how far, in meters, voxels are split four ways each way, and how far two ways,
-    /// see quality::Settings::detail_m
+    /// see quality::Settings::detail_m, then App::detail_debug, and 1 if it's on at all, for
+    /// shafts.comp
     detail: [f32; 4],
 }
 
@@ -2677,7 +2678,32 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                         }
                         let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eye_ground as f64 + 1.6 * m);
                         let target = Vector3::new(x as f64 + 0.5, y as f64 + 0.5, face as f64 + 0.2 * m);
-                        consider(drop.min(8.0) - near * 0.15, eye, target);
+                        // Under the open sky, not down in a cleft: most of the way round the eye is
+                        // no higher than a few meters over it
+                        let around = (0..8)
+                            .filter(|&i| {
+                                let a = i as f64 * std::f64::consts::FRAC_PI_4;
+                                let (bx, by) = (ex + (a.cos() * 6.0 * m) as i64, ey + (a.sin() * 6.0 * m) as i64);
+                                inside(bx, by) && top(bx, by).is_some_and(|b| b <= eye_ground + 4 * vpm)
+                            })
+                            .count();
+                        // And nothing in the way of the face
+                        let clear = (1..40).all(|i| {
+                            let p = eye + (target - eye) * (i as f64 / 40.0);
+                            (p - target).norm() < 0.6 * m || !something(world.material_at(p.x as i64, p.y as i64, p.z as i64))
+                        });
+                        if around < 5 || !clear {
+                            continue;
+                        }
+                        // Better with trees about, as in the picture the user likes
+                        let trees = (-4..=4)
+                            .flat_map(|i| (-4..=4).map(move |j| (i, j)))
+                            .filter(|&(i, j)| {
+                                let (tx, ty) = (x + i * 2 * vpm, y + j * 2 * vpm);
+                                inside(tx, ty) && top(tx, ty).is_some_and(|t| leafy(world.material_at(tx, ty, t)))
+                            })
+                            .count();
+                        consider(drop.min(8.0) - near * 0.15 + (trees as f64 * 0.3).min(3.0), eye, target);
                     }
                 }
                 "tree" | "under" => {
@@ -7380,7 +7406,7 @@ impl App {
             .map_or(Matrix4::identity(), |last| world_to_pixel(&last.pixel_to_ray.cast()));
         let view_buffer = self.instance_allocator.allocate_sized::<View>().unwrap();
         let mut view_data = View::new(pixel_to_ray.cast(), previous_world_to_pixel.cast(), &sky, realm_look);
-        view_data.detail = [self.detail_m[0], self.detail_m[1], self.detail_debug as f32, 0.0];
+        view_data.detail = [self.detail_m[0], self.detail_m[1], self.detail_debug as f32, if self.fine_detail { 1.0 } else { 0.0 }];
         *view_buffer.write().unwrap() = view_data;
 
         let animal_set = DescriptorSet::new(
@@ -8376,6 +8402,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<View>(), 2 * 64 + 8 * 16 + 16);
         let view = &TRAVERSE[TRAVERSE.find("uniform View {").unwrap()..];
         assert!(view[..view.find("} view;").unwrap()].trim_end().ends_with("vec4 detail;"));
+        // shafts.comp skips what's between the matrices and the detail, eight vectors
+        let shafts = include_str!("../shaders/shafts.comp");
+        let view = &shafts[shafts.find("uniform View {").unwrap()..];
+        let view = &view[..view.find("} view;").unwrap()];
+        assert!(view.contains("vec4 unused[8];") && view.trim_end().ends_with("vec4 detail;"));
     }
 
     /// The materials split into sub-voxels are the rock, leaves and ground worldgen makes, by id
