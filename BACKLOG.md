@@ -1,4 +1,4 @@
-# Innert backlog
+﻿# Innert backlog
 
 Read this before starting any work. Items under **Queued** wait until the user says go; add new
 asks there with the date and the user's own words. When an item is done, move it to **Done** with
@@ -28,11 +28,11 @@ made from it and folded back into it, never into AVI.
     denser undergrowth placed by light as a second, costlier job.
 
 24. **Fine detail near the camera** (2026-11-29, "Could we somehow increase voxels ?", then a
-    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE DONE (2026-12-03), waiting for the user's call; not merged. Smooth shading ≈+0.1–0.7 ms on Medium, fine detail near you ≈+2–4 ms Medium, +4–6 ms High; the gap to the reference is now mostly rock shapes and colour, not light. In
+    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE DONE (2026-12-03), waiting for the user's call; not merged. Smooth shading â‰ˆ+0.1â€“0.7 ms on Medium, fine detail near you â‰ˆ+2â€“4 ms Medium, +4â€“6 ms High; the gap to the reference is now mostly rock shapes and colour, not light. In
     `finedetail`: the world stays 16 voxels per metre; within ~30 m chosen materials (rock, leaves
-    first) are split into 4×4×4 sub-voxels (64 per metre) made from the coarse voxel, its material
+    first) are split into 4Ã—4Ã—4 sub-voxels (64 per metre) made from the coarse voxel, its material
     and noise, fading out with distance, off on Low. The whole world at 32 per metre was ruled out
-    (≈6 GB of voxels, past a GTX 960 and the RTX 4050). Prototype first, the user judges look and
+    (â‰ˆ6 GB of voxels, past a GTX 960 and the RTX 4050). Prototype first, the user judges look and
     cost before it goes wider.
     - Rounder ground (2026-11-29, "But ground is a lot more rounder", "I mean in the screenshot,the
       ground is not so blocky, its round more", "in pictures"): near the camera the ground's
@@ -57,7 +57,7 @@ made from it and folded back into it, never into AVI.
 
 26. **Gathering only with tools, not with G** (2026-11-29, "gathering should be only done with tools,
     and not with G"). Waiting for go. Today holding G gathers from trees, rocks and clay, bare
-    hands working (tools 2–4× faster). Instead: gather by swinging the right tool (axe on trees,
+    hands working (tools 2â€“4Ã— faster). Instead: gather by swinging the right tool (axe on trees,
     pickaxe on rock, shovel on clay and dirt) with the normal attack; no G gather, and no bare-hand
     gathering. Update the Controls window, hints, readme and tests; check starting kits give a
     tool so a new player can still begin, and that felling trees still works.
@@ -65,7 +65,7 @@ made from it and folded back into it, never into AVI.
 27. **Rock shapes and colour like the reference** (2026-12-03, "would we need to change the graphics
     pipeline completely for that exact graphic", then "Ok"). PROTOTYPE DONE (2026-12-03) and folded into
     `finedetail` (merge 0c3a4e67, 503 tests pass); not in AVI. Rock shapes and colour cost under
-    0.1 ms a frame, worldgen 10–30% slower, 6–8% more bricks; old saves' rock moves. What it does: rock carved in 3D (boulders, overhangs, lumps instead of stripes and
+    0.1 ms a frame, worldgen 10â€“30% slower, 6â€“8% more bricks; old saves' rock moves. What it does: rock carved in 3D (boulders, overhangs, lumps instead of stripes and
     terraces) and rock colour flowing across many voxels instead of one shade per block. Still 16
     voxels per metre; frame times, worldgen time and memory measured; side-by-sides with the
     reference. All of it stays on the `finedetail` branch, not AVI ("Just on another branch tho, on
@@ -80,7 +80,7 @@ made from it and folded back into it, never into AVI.
     - Rock, round two: deeper brown in shade, moss and dirt on ledges and tops, gentle rocky hills
       reshaped too, no dotted pattern under overhangs.
     - Sharpness on High and Ultra (higher render scale, better upscale and sharpening) and the fine
-      detail near you made cheaper (≈half its 2–6 ms), so it can be on for High.
+      detail near you made cheaper (â‰ˆhalf its 2â€“6 ms), so it can be on for High.
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
@@ -89,7 +89,7 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 
 - Distant explosions may not be drawn: the game draws at most 140 objects a frame, nearest first,
   so a cannon blast's fireball 16 m off can drop out in busy scenes.
-- At 1280×600 the inventory's item card runs off the bottom of the window.
+- At 1280Ã—600 the inventory's item card runs off the bottom of the window.
 - The Beacon power lands about 19 m off when cast downward off a ledge.
 - The Stormbell looks faint by day (bolts are now brighter by day, b2bd43e5; the jellyfish itself
   wasn't touched).
@@ -105,14 +105,14 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 - Water: a lake or river pool deeper than about 15.9 m inland would be held to sea level near the
   camera (its level overflows a byte). Rapids that have never flowed lack their white churn. Night
   is so dark water shows only by the moon's reflection.
-- Finer models: only the weapon in hand, the arms, wolves and the Grave Knight are at 2×. Weapons
+- Finer models: only the weapon in hand, the arms, wolves and the Grave Knight are at 2Ã—. Weapons
   on the ground and in stalls, foes' weapons and every other creature are at the old grid. Doing
-  all creatures at 2× would be about 185 MB, over the 150 MB cap; 1.5× about 78 MB. The new wood
+  all creatures at 2Ã— would be about 185 MB, over the 150 MB cap; 1.5Ã— about 78 MB. The new wood
   grain may be too contrasty.
 - The flail's new haft and head models aren't in `assets/models/exported.txt` until an
   `--export-models` run.
 - The Judgment Bolt and Stormrunner aim rings are big solid red bands up close.
-- Loading screen: going through a gate still freezes 0–175 ms behind black before it shows; a
+- Loading screen: going through a gate still freezes 0â€“175 ms behind black before it shows; a
   faint ring banding in the background glow.
 
 ## Not committed in the main checkout (the user's own)
@@ -123,15 +123,15 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 ## Done (latest first)
 
 - Hitboxes and headshots (items 21, 22): capsules per head, body and limb for every creature kind,
-  following its animation; headshots crit (weapon's crit damage, else 1.5×); ≈0.1 ms in a busy
+  following its animation; headshots crit (weapon's crit damage, else 1.5Ã—); â‰ˆ0.1 ms in a busy
   fight (merge 78168d1b).
 - On the `finedetail` prototype only, not AVI: calmer grass and gentle wind (item 25, merge
-  0c353a67), rock round two (item 28, merge 8538e121), leaves (item 28, merge ad0e3949).
+  0c353a67), rock round two (item 28, merge 8538e121), leaves (item 28, merge ad0e3949), sharper High and Ultra and fine detail about half as costly, on for High and Ultra (item 28, merge b0e91992). Prototype exe: .claude\worktrees\finedetail\target\release\innert.exe.
 
 - Gathering only with tools (item 26): axe on trees, pickaxe on rock, shovel on clay, sand and
   earth with the normal attack; no G, no bare hands; every class starts with stone tools, old
   saves without them get them; reach 3.2 m (merge f05d7e07).
-- Wind very soft (item 20): ground 0.11 → 0.03, windiest 0.25 → 0.05 (merge a2268342).
+- Wind very soft (item 20): ground 0.11 â†’ 0.03, windiest 0.25 â†’ 0.05 (merge a2268342).
 - On the `finedetail` prototype only, not AVI: golden hour and a warmer grade (item 23, merge
   e29f0dd3).
 
@@ -141,7 +141,7 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
   allowed (f1095ee3, 2026-11-29). High up the view hazes at the loaded world's edge.
 
 - The menu map and loading land bigger: 720 m on the menu (72 columns, was 480 m) and ~150 m on the
-  loading screen (51 columns, was ~100 m); on screen about 1.4× and 1.25×, as far as a 16:9
+  loading screen (51 columns, was ~100 m); on screen about 1.4Ã— and 1.25Ã—, as far as a 16:9
   window's height allows; drawing made about twice as cheap to pay for it (f16da9a2, 2026-11-29).
 
 - GitHub release v0.2.0 with InnertSetup.exe and Innert.zip
@@ -164,7 +164,7 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 - A fresh installer: Innert 0.2.0, dist\InnertSetup.exe (13.3 MB) and dist\Innert.zip (15.6 MB),
   built 2026-11-28 22:02 from 480f6c8e, the readme brought up to date (480f6c8e). dist is not in
   git; rebuild with package.ps1.
-- Orbs' beam three times as strong, about a scepter's damage a second (BEAM_POWER 0.6 → 1.8)
+- Orbs' beam three times as strong, about a scepter's damage a second (BEAM_POWER 0.6 â†’ 1.8)
   (480f6c8e, 2026-11-29).
 
 - A soft run of plucked strings in place of the war-horn "fanfare" for levelling up, chests, loot
@@ -175,7 +175,7 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
   fire, one light each, with crackle, gear and rattle sounds; and creatures near the player are
   now drawn ahead of bosses lying far off in their lairs (they used to fill the draw budget and
   hide everything near) (1b75ed85, 2026-11-28). Bandits stand rather than sit.
-- Easier-found drops: a beam for every drop, rarity-coloured, 2.4–11 m tall, seen to 90 m, taller
+- Easier-found drops: a beam for every drop, rarity-coloured, 2.4â€“11 m tall, seen to 90 m, taller
   and edged by day, slim up close; compass marks; each drop shown as its real model (wings,
   jewels, bucket); drops never sink (6ad3d33f, 2026-11-28).
 - More trees: 14 new kinds (oak, beech, maple, larch, snag, baobab, Joshua tree, kapok, banyan,
@@ -190,7 +190,7 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 - More bosses: the Winterglass Duelist, Hive Matriarch, Gloamdelver and Fenhulk; demi-bosses the
   Sand-Drinker, Rimeshade, Bog-Tyrant and Barrow-Warden; demi-boss hitboxes grow with their size;
   everything that walks leaps out of pits and holes; a boss kill plays only its own death cry
-  (804b6a57, 2026-11-28). Left: a road highwayman demi-boss; boss models not at the 2× grid; the
+  (804b6a57, 2026-11-28). Left: a road highwayman demi-boss; boss models not at the 2Ã— grid; the
   Matriarch replaced jungle spider/Ironhide lairs and the Duelist the Grave Knight in snowy
   castles; ravine demi-bosses by climate change lair ids in old saves.
 - A slim aim ring: a thin soft-red line round the same ground, ticks on rings 2 m and up
@@ -200,7 +200,7 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
   nearest foe; never neutrals (1851a5a6, 2026-11-28). A summon on a cliff edge can still walk on
   air.
 
-- The menu map and no world at launch: Innert opens on the menu in ~1.3–2.2 s (was 11–13 s), the
+- The menu map and no world at launch: Innert opens on the menu in ~1.3â€“2.2 s (was 11â€“13 s), the
   menu on the left and a 480 m map of the world to be entered on the right (Continue: where the
   save left off; New: the seed in the box, redrawn as it changes; Realms: the gate), places
   named under the mouse, real colours round the cursor; the world built behind the loading
@@ -215,7 +215,7 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 - Road lamps: iron lamps with glass lanterns along the stone roads, oil lanterns on wooden poles
   along the gravel (sand only near places), within 170 m of every town and castle, along about
   half the town roads, at both ends of bridges; lit at night, no light by day (9f70b020,
-  2026-11-27). Night cost about +0.2–0.5 ms near lamps on a busy machine; check on a GTX 960.
+  2026-11-27). Night cost about +0.2â€“0.5 ms near lamps on a busy machine; check on a GTX 960.
 - The start-up menu without the controls list, new mode blurbs (the user's own edit, 018720ec).
 
 - More magic and parts: 13 new powers (fire, frost, nature, earth, arcane, death, holy), a
