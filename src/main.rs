@@ -1437,7 +1437,7 @@ struct App {
     fine_detail: bool,
     detail_m: [f32; 2],
     // `--set detail_debug=1` leaves out the fine shadows, 2 the fine ground, for measuring what they
-    // cost
+    // cost, and 32 leaves rock its colour voxel by voxel rather than painted on smoothly
     detail_debug: u32,
     // The sides of steps of ground lit as their tops, see quality::Settings::smooth_ground
     smooth_ground: bool,
@@ -2227,6 +2227,8 @@ impl Placed {
         // App::begin(). Screenshot runs go straight into the world as they always have, as does
         // one that starts a game straight away with `--set mode=`, and `--set world_at_start=1`
         // builds it as before behind the menu.
+        // `--set crags=off` leaves the rock as the height of the ground has it, for comparing
+        worldgen::carve_crags(setting("crags").is_none_or(quality::said_on));
         let bare = scene.is_terrain()
             && setting("menu").map_or(Capture::from_args().is_none() || loading::previewing(), |v| v == "1" || v == "true")
             && setting("mode").is_none()
@@ -2570,12 +2572,32 @@ impl Placed {
             match detail_view(&world, kind, [eye.x as i64, eye.y as i64], away) {
                 Some((eye, target)) => {
                     camera.position = voxels_to_camera(eye, world.size);
-                    camera.look_at(voxels_to_camera(target, world.size));
+                    let target = voxels_to_camera(target, world.size);
+                    camera.look_at(target);
+                    // To look at the same again, however the land's built, with `--set at=`,
+                    // `--set eye_m=` and `--set target_m=`: in meters of the whole landscape
+                    let m = world.voxels_per_meter as f64;
+                    let at = |v: Vector3<f64>| (camera_to_voxels(v, world.size) + Vector3::new(world.origin[0] as f64, world.origin[1] as f64, 0.0)) / m;
+                    let (e, t) = (at(camera.position), at(target));
+                    println!("Detail view: --set at={:.2},{:.2} --set eye_m={:.3},{:.3},{:.3} --set target_m={:.3},{:.3},{:.3}", e.x, e.y, e.x, e.y, e.z, t.x, t.y, t.z);
                 }
                 None => println!("No {kind} for a detail view near the start"),
             }
         }
         if let Some(target) = setting("look_at").and_then(parse_vector) {
+            camera.look_at(target);
+        }
+        // `--set eye_m=x,y,z --set target_m=x,y,z` looks from and at those spots of the whole
+        // landscape, in meters, as a detail view prints them
+        let landscape_m = |key: &str| {
+            let v = setting(key).and_then(parse_vector)?;
+            let m = world.voxels_per_meter as f64;
+            Some(voxels_to_camera(v * m - Vector3::new(world.origin[0] as f64, world.origin[1] as f64, 0.0), world.size))
+        };
+        if let Some(eye) = landscape_m("eye_m") {
+            camera.position = eye;
+        }
+        if let Some(target) = landscape_m("target_m") {
             camera.look_at(target);
         }
         let down_in_chasm = chasm.is_some() && matches!(crevice_view, Some("bottom" | "demi" | "fight"));
@@ -2660,7 +2682,10 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                         consider(-near - (rise - 1.5).abs(), eye, Vector3::new(x as f64 + 0.5, y as f64 + 0.5, g as f64));
                     }
                 }
-                "cliff" | "stone" => {
+                // `crag` a tall face of rock, at least 6 m, from `away` meters, looking a third of the
+                // way up it
+                "cliff" | "stone" | "crag" => {
+                    let crag = kind == "crag";
                     for (ax, ay) in ways {
                         let (fx, fy) = (x + ax * 3 * vpm, y + ay * 3 * vpm);
                         let (ex, ey) = (x + (ax as f64 * away * m) as i64, y + (ay as f64 * away * m) as i64);
@@ -2671,9 +2696,14 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                             continue;
                         };
                         let drop = (g - foot) as f64 / m;
-                        let face = foot + (1.5 * m) as i64;
+                        let face = foot + if crag { (drop * 0.35 * m) as i64 } else { (1.5 * m) as i64 };
                         let stony = |v: u8| rocky(v) && (kind == "cliff" || !matches!(v, SANDSTONE | LIMESTONE));
-                        if drop < 3.0 || eye_ground > foot + vpm || !stony(world.material_at(x, y, face)) || !worldgen::is_passable(world.material_at(x + ax, y + ay, face)) {
+                        // Not from under water
+                        let wet = crag && world.water.as_ref().is_some_and(|w| w.surface[world.column(ex, ey)] > eye_ground as f32 + 1.0);
+                        // A crag's face is looked at where it passes that height, however it slopes
+                        let k = if crag { (1..3 * vpm).find(|&k| ground(x + ax * k, y + ay * k).is_none_or(|h| h < face)).unwrap_or(1) - 1 } else { 0 };
+                        let (x, y) = (x + ax * k, y + ay * k);
+                        if wet || drop < if crag { 6.0 } else { 3.0 } || eye_ground > foot + if crag { 2 * vpm } else { vpm } || !stony(world.material_at(x, y, face)) || !worldgen::is_passable(world.material_at(x + ax, y + ay, face)) {
                             continue;
                         }
                         // Out in the open, not down a crevice: nothing much higher than the eye's
@@ -2710,7 +2740,7 @@ fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option
                                 inside(tx, ty) && top(tx, ty).is_some_and(|t| leafy(world.material_at(tx, ty, t)))
                             })
                             .count();
-                        consider(drop.min(8.0) - near * 0.15 + (trees as f64 * 0.3).min(3.0), eye, target);
+                        consider(drop.min(if crag { 25.0 } else { 8.0 }) - near * if crag { 0.05 } else { 0.15 } + (trees as f64 * 0.3).min(3.0), eye, target);
                     }
                 }
                 "tree" | "under" => {

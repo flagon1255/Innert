@@ -701,6 +701,8 @@ vec3 realmGrade(vec3 albedo, vec3 p) {
 // Set while working out the colour of land lit as smooth land, see FLAG_SMOOTH_TERRAIN: each voxel
 // is then hardly a different shade from the next, so the grid doesn't show in it
 bool g_soft_albedo = false;
+// And whether its colour's painted on, see rockColor()
+bool g_flowing = false;
 
 vec3 materialAlbedo(uint material, uvec3 coord) {
     vec3 color = pow(PALETTE[min(material, PALETTE_SIZE - 1)], vec3(2.2));
@@ -710,6 +712,10 @@ vec3 materialAlbedo(uint material, uvec3 coord) {
     float clump = float(hash(coord / 4 + 7919u) & 0xFFu) / 255.0;
     float region = float(hash(coord / 16 + 104729u) & 0xFFu) / 255.0;
     color *= mix(vec3(1.06, 1.0, 0.9), vec3(0.94, 1.0, 1.08), region);
+    // Rock painted on smoothly from voxel to voxel has only the faintest shade of its own, see
+    // rockColor()
+    if (g_flowing)
+    return color * (0.97 + 0.04 * fine);
     if (g_soft_albedo)
     return color * (0.88 + 0.04 * fine + 0.16 * clump);
     return color * (0.86 + 0.18 * fine + 0.10 * clump);
@@ -2489,6 +2495,64 @@ bool naturalTerrain(uint m) {
     return detailRock(m) || detailGround(m) || m == 20u;
 }
 
+// Rock whose colour runs on smoothly across many voxels, see rockColor(): stone (3), rock (19),
+// sandstone and its darker layers (59, 60), limestone (63), clay in the rock (89), marble (92), slate
+// (93) and basalt (94)
+bool flowingRock(uint m) {
+    return m == 3u || m == 19u || m == 59u || m == 60u || m == 63u || m == 89u || m == 92u || m == 93u || m == 94u;
+}
+
+// Value noise in 3D, 0 to 1, smooth over about a unit
+float rockNoise(vec3 p, uint seed) {
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    uvec3 c = uvec3(ivec3(i)) + uvec3(seed, seed * 7u, seed * 13u);
+    float n000 = float(hash(c) & 0xFFFFu);
+    float n100 = float(hash(c + uvec3(1, 0, 0)) & 0xFFFFu);
+    float n010 = float(hash(c + uvec3(0, 1, 0)) & 0xFFFFu);
+    float n110 = float(hash(c + uvec3(1, 1, 0)) & 0xFFFFu);
+    float n001 = float(hash(c + uvec3(0, 0, 1)) & 0xFFFFu);
+    float n101 = float(hash(c + uvec3(1, 0, 1)) & 0xFFFFu);
+    float n011 = float(hash(c + uvec3(0, 1, 1)) & 0xFFFFu);
+    float n111 = float(hash(c + uvec3(1, 1, 1)) & 0xFFFFu);
+    float lower = mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y);
+    float upper = mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y);
+    return mix(lower, upper, f.z) / 65535.0;
+}
+
+// The colour of rock at `p`, in meters of the whole landscape, painted on rather than voxel by
+// voxel, so the grid doesn't show in it: its own colour run together with the warm grey-brown of
+// weathered rock, lighter and darker in blotches a few meters across and smaller ones over them,
+// streaks that wander along its layers, darker and browner down in its hollows (`open` 0 to 1, as
+// terrainAt() has it), and a green film of moss over what faces up where it's damp enough
+vec3 rockColor(vec3 albedo, uint material, vec3 p, vec3 n, float open) {
+    float big = rockNoise(p / 2.6, 11u);
+    float mid = rockNoise(p / 0.8 + vec3(big * 2.0), 12u);
+    float small = rockNoise(p / 0.25, 13u);
+    // Streaks: a slow noise squashed flat, so it runs along the layers, its bands wandering
+    float streak = rockNoise(vec3(p.xy / 3.0, p.z * 1.6 + big * 2.5), 14u);
+    bool sandy = material == 59u || material == 60u;
+    bool dark = material == 94u;
+    if (!sandy && !dark) {
+        // Run the grey, brown and clay layers into each other
+        vec3 warm = mix(vec3(0.15, 0.115, 0.085), vec3(0.235, 0.20, 0.165), big);
+        warm = mix(warm, vec3(0.25, 0.16, 0.09), smoothstep(0.62, 0.9, streak) * 0.7);
+        warm = mix(warm, vec3(0.20, 0.20, 0.195), smoothstep(0.55, 0.85, mid) * 0.5);
+        albedo = mix(albedo, warm, material == 92u ? 0.65 : 0.8);
+    }
+    float shade = 0.78 + 0.26 * big + 0.16 * mid + 0.06 * small + 0.08 * (streak - 0.5);
+    albedo *= shade;
+    // Down in the hollows and clefts
+    albedo *= mix(vec3(0.68, 0.61, 0.55), vec3(1.0), smoothstep(0.15, 0.75, open));
+    // Moss on what faces up out in the open, in patches, not on sandstone nor in the frozen realm
+    if (!sandy && uint(view.realm.x) != REALM_ICE) {
+        float moss = smoothstep(0.45, 0.85, n.z) * smoothstep(0.35, 0.7, rockNoise(p / 1.7, 15u) + 0.15 * small) * smoothstep(0.3, 0.7, open);
+        albedo = mix(albedo, vec3(0.055, 0.085, 0.025) * (0.8 + 0.4 * mid), moss * 0.75);
+    }
+    return albedo;
+}
+
 // A normal in 16 bits, folded onto an octahedron, a byte each way
 uint packOctahedral(vec3 n) {
     n /= abs(n.x) + abs(n.y) + abs(n.z);
@@ -3608,6 +3672,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         bool terrain = TERRAIN && (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
         vec2 terrain_at = vec2(0.5);
         vec3 terrain_bounce = vec3(0);
+        float open = 1.0;
         if (terrain) {
             if (cache[e + 15] == 0u || (reshape && ((pc.frame / 2u + e / CACHE_WORDS) & 15u) == 0u))
             terrainCorners(hit.coord, uint(faceId(hit.local_normal)), e);
@@ -3615,7 +3680,6 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             uint va = (hit.axis + 2u) % 3u;
             vec3 local = clamp(origin + dir * hit.t - vec3(hit.coord), 0.0, 1.0);
             terrain_at = vec2(local[ua], local[va]);
-            float open;
             terrainAt(e, terrain_at, normal, open);
             ao = mix(0.25, 1.0, open);
             uint kept;
@@ -3652,8 +3716,18 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         }
 
         g_soft_albedo = terrain;
+        // Rock's colour painted on, with smooth shading or without; view.detail.z & 32 leaves it its
+        // voxel by voxel colour, for comparing
+        bool flowing = hit.level == MAIN && flowingRock(material) && (uint(view.detail.z) & 32u) == 0u;
+        g_flowing = flowing;
         vec3 albedo = realmAlbedo(hit, material);
         g_soft_albedo = false;
+        g_flowing = false;
+        if (flowing) {
+            float vpm = float(max(pc.world_size.w, 1u));
+            vec3 p = (voxelPoint(hit, vec3(0)) + clamp(pos - voxelPoint(hit, vec3(0)), 0.0, 1.0) + vec3(pc.window.xy, 0)) / vpm;
+            albedo = rockColor(albedo, material, p, normal, open);
+        }
         // view.detail.z & 4 shows what's drawn how: sub-voxels of rock red, leaves green, ground
         // blue, ground seen through smoothed ground magenta, whole voxels grey
         if (FINE && (uint(view.detail.z) & 4u) != 0u) {
