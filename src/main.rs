@@ -3962,11 +3962,11 @@ impl App {
         }
         // Windier high up
         let height = (eye.z - self.world.sea_level.unwrap_or(0.0) as f64) / vpm;
-        let wind = 0.45 + 0.55 * ((height - 15.0) / 30.0).clamp(0.0, 1.0);
+        let wind = audio::wind_level(height);
         let birds = outdoors && self.sky().sun.z > 0.09 && self.game.leaves_falling() > 4;
         let quiet = if outdoors { 1.0 } else { 0.35 };
         if let Some(sound) = &mut self.audio {
-            sound.ambience(wind as f32 * quiet, ((wet / all) as f32 * 1.6).min(1.0) * quiet, birds, &view, dt);
+            sound.ambience(wind * quiet,((wet / all) as f32 * 1.6).min(1.0) * quiet, birds, &view, dt);
         }
     }
 
