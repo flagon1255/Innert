@@ -1,9 +1,10 @@
 //! Tools for gathering, see building.rs and gather.rs: an axe for wood, a pickaxe for stone and
 //! ore, a shovel for clay, sand and earth, a sickle for reeds and flax, and a mason's hammer and
 //! chisel for cut stone, sandstone, slate and marble. Each comes in five tiers, of stone, copper,
-//! iron, steel and obsidian, each quicker than the one before. Bare hands gather most things; the
-//! hardest need a tool of the right kind and a good enough tier, as iron ore a copper pickaxe and
-//! obsidian an iron one, see needs(). G gathers with the best tool carried for what's looked at.
+//! iron, steel and obsidian, each quicker than the one before. Only a tool gathers, swung at what
+//! it's for, never bare hands, and the hardest need a good enough tier too, as iron ore a copper
+//! pickaxe and obsidian an iron one, see needs(). A new player starts with a stone axe, pickaxe and
+//! shovel, see Game::starter_tools(), so there's wood and stone for the rest from the first.
 //!
 //! Tools roll a rarity as weapons do, common to mythic in the same colours, when they're crafted,
 //! found in chests, left by bosses or sold by merchants, and the rarer they are the more they do:
@@ -13,8 +14,8 @@
 //!
 //! They're made in the Craft tab of the inventory (I) from what's gathered. A tool is a weapon of
 //! a family of its own in assets\weapons.json, so it's held, swung, carried, sold and saved as
-//! weapons are: in hand, a click swings it too, and where its blow lands on what it's for it
-//! gathers it, see App::update_tools().
+//! weapons are: in hand, a click swings it, and where its blow lands on what it's for it gathers
+//! it, see App::update_tools().
 
 use egui_winit_vulkano::egui::{self, Color32, RichText};
 
@@ -43,10 +44,15 @@ pub const OBSIDIAN_TIER: usize = 4;
 pub const TIERS: [&str; 5] = ["Stone", "Copper", "Iron", "Steel", "Obsidian"];
 /// What each tier's parts are called in assets\weapons.json
 const PART_TIERS: [&str; 5] = ["crude", "sturdy", "fine", "steel", "obsidian"];
-/// How many times quicker than bare hands each tier gathers
+/// How quickly each tier gathers: each blow does this many times its share of the work
+/// gather::work_seconds() says something takes
 pub const SPEED: [f64; 5] = [2.0, 3.0, 4.0, 5.0, 6.5];
-/// How quickly bare hands gather, which is most of what there is to gather
-pub const BARE_HANDS: f64 = 1.0;
+
+/// How many times quicker than a common stone tool `speed` is, as the cards and messages say it:
+/// like "1.5×"
+pub fn times_stone(speed: f64) -> String {
+    format!("{:.1}×", speed / SPEED[CRUDE]).replace(".0×", "×")
+}
 /// The colour each tier's name is shown in
 const TIER_COLORS: [[u8; 3]; 5] = [[190, 186, 178], [224, 140, 80], [170, 178, 192], [215, 228, 240], [170, 120, 235]];
 
@@ -171,7 +177,7 @@ pub struct Gear {
 }
 
 impl Gear {
-    /// How many times quicker than bare hands it gathers what it's for
+    /// How quickly it gathers what it's for, see SPEED
     pub fn speed(&self) -> f64 {
         SPEED[self.tier.min(OBSIDIAN_TIER)] * (1.0 + self.perks.speed)
     }
@@ -383,7 +389,7 @@ pub fn card_lines(gear: &Gear) -> Vec<(String, Color32)> {
     let [r, g, b] = TIER_COLORS[gear.tier];
     let mut lines = vec![
         (format!("{} tier  ·  {}", TIERS[gear.tier], RARITY_NAMES[gear.rarity]), Color32::from_rgb(r, g, b)),
-        (format!("{}, {:.1}× as quick as bare hands", gear.tool.gathers(), gear.speed() / BARE_HANDS), Color32::from_rgb(200, 220, 255)),
+        (format!("{}: swing it at them. {} as quick as a stone one", gear.tool.gathers(), times_stone(gear.speed())), Color32::from_rgb(200, 220, 255)),
     ];
     let can: Vec<&str> = [(COPPER_ORE, "copper ore"), (IRON_ORE, "iron ore"), (BASALT, "basalt"), (OBSIDIAN, "obsidian"), (MARBLE, "marble")]
         .iter()
@@ -399,26 +405,36 @@ pub fn card_lines(gear: &Gear) -> Vec<(String, Color32)> {
     lines
 }
 
-/// How quickly what yields `y` is gathered with `gear`, in hand or carried, next to bare hands:
-/// a tool for it at its speed, anything else as bare hands do. None for what can't be gathered.
+/// How quickly what yields `y` is gathered with `gear`, the tool in hand: at its speed if it's the
+/// tool for it. None with bare hands, the wrong tool, or for what can't be gathered.
 pub fn power(gear: Option<Gear>, y: Yield) -> Option<f64> {
     let wanted = Tool::for_yield(y)?;
-    match gear {
-        Some(g) if g.tool == wanted => Some(g.speed()),
-        _ => Some(BARE_HANDS),
-    }
+    gear.filter(|g| g.tool == wanted).map(|g| g.speed())
 }
 
-/// What the tool for `y` does for the player, `best` the best one carried: like "Iron Axe: 4×
-/// faster", or "An axe is 2× faster — craft one in I › Craft", and whether one's carried
-pub fn faster(y: Yield, best: Option<Gear>) -> Option<(String, bool)> {
+/// "a" or "an" before `name`
+pub fn article(name: &str) -> &'static str {
+    if name.to_lowercase().starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }
+}
+
+/// What's to be swung at what yields `y`, as the prompt under the crosshair says it: like "Swing
+/// an axe"
+pub fn swing_a(y: Yield) -> Option<String> {
+    let name = Tool::for_yield(y)?.name().to_lowercase();
+    Some(format!("Swing {} {name}", article(&name)))
+}
+
+/// What the tool for `y` is to the player, `held` the tool in hand and `best` the best one carried
+/// of the kind: like "Iron Axe in hand", "Take your Stone Axe in hand", or "Needs an axe — craft
+/// one in I › Craft", and whether it's in hand
+pub fn tool_line(y: Yield, held: Option<Gear>, best: Option<Gear>) -> Option<(String, bool)> {
     let tool = Tool::for_yield(y)?;
-    Some(match best {
-        Some(g) => (format!("{} {}: {:.1}× faster", TIERS[g.tier], tool.name(), g.speed() / BARE_HANDS).replace(".0×", "×"), true),
-        None => {
+    Some(match (held.filter(|g| g.tool == tool), best) {
+        (Some(g), _) => (format!("{} {} in hand", TIERS[g.tier], tool.name()), true),
+        (None, Some(g)) => (format!("Take your {} {} in hand", TIERS[g.tier], tool.name()), false),
+        (None, None) => {
             let name = tool.name().to_lowercase();
-            let a = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "An" } else { "A" };
-            (format!("{a} {name} is {:.0}× faster — craft one in I › Craft", SPEED[CRUDE] / BARE_HANDS), false)
+            (format!("Needs {} {name} — craft one in I › Craft", article(&name)), false)
         }
     })
 }
@@ -453,7 +469,7 @@ pub fn craft_tab(ui: &mut egui::Ui, crafting: &Crafting, best: &dyn Fn(Tool) -> 
     let carried: Vec<String> = m.parts().iter().map(|(r, n)| format!("{n} {}", r.name().to_lowercase())).collect();
     ui.label(RichText::new(format!("Carried:  {}", if carried.is_empty() { "nothing yet".to_owned() } else { carried.join("   ") })).strong());
     let key = crate::bindings::key;
-    ui.label(RichText::new(format!("Hold {} at what you want to gather. Bare hands gather most things; the best tool you carry for it is used and makes it quicker, and the hardest stone and ore need a good enough one. Smelt ore and sand at a furnace ({}). Each tool crafted rolls a rarity: the rarer, the more it does.", key(crate::bindings::Action::Gather), key(crate::bindings::Action::Interact))).weak().small());
+    ui.label(RichText::new(format!("Take a tool in hand and swing it ({}) at what it's for: an axe at trees, a pickaxe at rock and ore, a shovel at clay, sand and earth. Bare hands gather nothing. A better tier is quicker, and the hardest stone and ore need a good enough one. Smelt ore and sand at a furnace ({}). Each tool crafted rolls a rarity: the rarer, the more it does.", crate::bindings::words(crate::bindings::Action::Attack), key(crate::bindings::Action::Interact))).weak().small());
     ui.add_space(6.0);
     // As tall as there's room for under the quick bar, at most 560
     let room = (ui.ctx().screen_rect().height() - 310.0).clamp(160.0, 560.0);
@@ -474,7 +490,7 @@ pub fn craft_tab(ui: &mut egui::Ui, crafting: &Crafting, best: &dyn Fn(Tool) -> 
                         ui.set_min_width(140.0);
                         let [r, g, b] = TIER_COLORS[tier];
                         ui.label(RichText::new(format!("{} {}", TIERS[tier], tool.name())).color(Color32::from_rgb(r, g, b)).strong());
-                        ui.label(RichText::new(format!("{:.1}× faster", SPEED[tier] / BARE_HANDS).replace(".0×", "×")).small());
+                        ui.label(RichText::new(if tier == CRUDE { "The first one".to_owned() } else { format!("{} as quick", times_stone(SPEED[tier])) }).small());
                         for (res, n) in price.parts() {
                             let ok = m.get(res) >= n;
                             ui.label(RichText::new(format!("{n} {}", res.name().to_lowercase())).small().color(if ok { Color32::from_gray(220) } else { Color32::from_rgb(220, 110, 100) }));
@@ -577,28 +593,39 @@ mod tests {
         Gear { tool, tier, rarity: 0, perks: Perks::default() }
     }
 
-    // Bare hands gather most things; the right tool only makes it quicker, the better the quicker
+    // Only the right tool gathers, never bare hands nor the wrong one, the better the quicker: an
+    // axe trees, a pickaxe rock and ore, a shovel clay, sand and earth
     #[test]
-    fn bare_hands_gather_and_tools_only_quicker() {
+    fn only_the_right_tool_gathers() {
         for y in [Yield::Wood, Yield::Stone, Yield::Cut, Yield::Ore, Yield::Clay, Yield::Sand, Yield::Plant, Yield::Earth] {
-            assert_eq!(power(None, y), Some(BARE_HANDS), "{y:?}");
+            assert_eq!(power(None, y), None, "{y:?} by hand");
             let tool = Tool::for_yield(y).unwrap();
-            let mut last = BARE_HANDS;
+            let mut last = 0.0;
             for tier in 0..TIERS.len() {
                 let p = power(Some(common(tool, tier)), y).unwrap();
                 assert!(p > last, "{y:?} {tier}");
                 last = p;
             }
+            for other in Tool::ALL.into_iter().filter(|&t| t != tool) {
+                assert_eq!(power(Some(common(other, OBSIDIAN_TIER)), y), None, "{y:?} with {other:?}");
+            }
         }
-        // The wrong tool is as good as bare hands
-        assert_eq!(power(Some(common(Tool::Hatchet, FINE)), Yield::Stone), Some(BARE_HANDS));
-        assert_eq!(power(Some(common(Tool::Spade, CRUDE)), Yield::Wood), Some(BARE_HANDS));
+        assert_eq!(Tool::for_yield(Yield::Wood), Some(Tool::Hatchet));
+        assert_eq!(Tool::for_yield(Yield::Stone), Some(Tool::Pickaxe));
+        assert_eq!(Tool::for_yield(Yield::Clay), Some(Tool::Spade));
+        assert_eq!(Tool::for_yield(Yield::Earth), Some(Tool::Spade));
         assert_eq!(power(Some(common(Tool::Pickaxe, STURDY)), Yield::Stone), Some(3.0));
         assert_eq!(power(Some(common(Tool::Hatchet, FINE)), Yield::Nothing), None);
-        // What the HUD says a tool would do
-        assert_eq!(faster(Yield::Wood, None), Some(("An axe is 2× faster — craft one in I › Craft".to_owned(), false)));
-        assert_eq!(faster(Yield::Stone, Some(common(Tool::Pickaxe, STURDY))), Some(("Copper Pickaxe: 3× faster".to_owned(), true)));
-        assert_eq!(faster(Yield::Nothing, None), None);
+        // What the HUD says of the tool for it
+        assert_eq!(swing_a(Yield::Wood).as_deref(), Some("Swing an axe"));
+        assert_eq!(swing_a(Yield::Clay).as_deref(), Some("Swing a shovel"));
+        assert_eq!(tool_line(Yield::Wood, None, None), Some(("Needs an axe — craft one in I › Craft".to_owned(), false)));
+        let copper = common(Tool::Pickaxe, STURDY);
+        assert_eq!(tool_line(Yield::Stone, Some(copper), Some(copper)), Some(("Copper Pickaxe in hand".to_owned(), true)));
+        assert_eq!(tool_line(Yield::Stone, Some(common(Tool::Hatchet, CRUDE)), Some(copper)), Some(("Take your Copper Pickaxe in hand".to_owned(), false)));
+        assert_eq!(tool_line(Yield::Nothing, None, None), None);
+        assert_eq!(times_stone(SPEED[STURDY]), "1.5×");
+        assert_eq!(times_stone(SPEED[FINE]), "2×");
     }
 
     // The hardest of what's gathered needs a tool of the right kind and a good enough tier

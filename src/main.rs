@@ -4736,9 +4736,9 @@ impl App {
         if playing && !self.focused && !self.inventory_open && !self.game.shopping() && !self.session.gate_open && self.input.mouse_pressed(MouseButton::Left) {
             self.set_focus(true);
         } else if playing && self.focused && !self.game.dead() {
-            // Gathering with G, and building with B, which takes the mouse and the keys for picking
-            // what to build, see building.rs
-            let building = self.loaded_scene.is_terrain() && self.update_building(delta_time);
+            // Building with B, which takes the mouse and the keys for picking what to build, see
+            // building.rs; gathering's done by swinging a tool, see App::update_tools()
+            let building = self.loaded_scene.is_terrain() && self.update_building();
             let bucket = self.game.holding_bucket() && !self.game.has_target();
             let armed = self.game.holding_weapon() && !building;
             if building {
@@ -6516,7 +6516,7 @@ impl App {
         // The torches and lamps built, and where what's picked to build would go, see building.rs
         let base_lights = building::base_lights(&self.bases, &self.world);
         let ghost = if self.building.on && !self.menu_open { self.ghost() } else { None };
-        // And what G would gather where the player's looking
+        // And what a tool would gather where the player's looking
         self.update_prompt(!self.menu_open && !self.inventory_open && !self.game.shopping() && !self.session.gate_open && !self.map.open);
         let gate_choice = self.gate_choice();
         let hearth_note = if self.menu_open || self.building.on { None } else { self.hearth_note() };

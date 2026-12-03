@@ -316,7 +316,7 @@ impl App {
         // Where the gate, the portal and the raid bosses are in the realm, and how hard it is
         self.enter_realm();
         if fresh && !self.session.standing {
-            self.game.say("Long ago the Innert Gate stood near here, where its old foundations lie. Gather wood, stone and clay (G), then build it anew (B).");
+            self.game.say("Long ago the Innert Gate stood near here, where its old foundations lie. Gather wood, stone and clay with your axe, pickaxe and shovel, then build it anew (B).");
         }
 
         // Where they are, in the world as it is

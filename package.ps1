@@ -68,14 +68,14 @@ You need
 Controls (every key can be changed: Esc, then Controls)
   Mouse                  look around
   W A S D                walk           Shift   run          Space   jump, glide with wings
-  Left click             attack, shoot, cast a spell
+  Left click             attack, shoot, cast a spell; with a tool in hand, gather: an axe at
+                         trees, a pickaxe at rock, a shovel at clay and earth (not bare hands)
   Right click            heavy attack, aim or draw a bow, eat; a rare weapon's power
   R                      a rare weapon's special attack
   Q                      reload a crossbow or gun        T   change ammo
   1-9 or the mouse wheel pick what's in hand
   E                      pick up, open chests, trade, pet
   I or Tab               inventory and crafting
-  G                      hold at a tree, rock or clay to gather it
   B                      build: 1-9 and 0 pick a piece, click to place, right click to take down
   M                      map            P   skills
   F                      walk or fly
