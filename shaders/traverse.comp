@@ -951,6 +951,62 @@ uint detailOpen(ivec3 c, uint cell, bool deep) {
     return open;
 }
 
+// The eight voxels of the main world along x from a multiple of 8 in the row holding `r`, a bit each,
+// as they're kept in a brick: a row's a byte of one of its words
+uint brickRow(ivec3 r) {
+    if (any(lessThan(r, ivec3(0))) || any(greaterThanEqual(r, ivec3(pc.world_size.xyz))))
+    return 0u;
+    uint cell = brickCell(MAIN, r >> 3);
+    if ((cell & EMPTY_BRICK) != 0u)
+    return 0u;
+    if ((cell & SOLID_BRICK) != 0u)
+    return 0xFFu;
+    return bricks[((cell & BRICK_INDEX) - 1u) * BRICK_WORDS + uint((r.y & 7) >> 2) + 2u * uint(r.z & 7)] >> (8u * uint(r.y & 3)) & 0xFFu;
+}
+
+// Which of the 3x3x3 voxels of the main world round `c`, in the brick whose cell is `cell`, are
+// solid, a bit each at (x + 1) + 3 (y + 1) + 9 (z + 1): read a row of eight voxels at a time, nine
+// rows (and a voxel beside each at the brick's edge) where looking at each voxel would be 26 reads
+uint around(ivec3 c, uint cell) {
+    ivec3 brick = c >> 3;
+    uint base = ((cell & BRICK_INDEX) - 1u) * BRICK_WORDS;
+    int x = c.x & 7;
+    uint bits = 0u;
+    for (int k = 0; k < 9; k++) {
+        ivec3 r = c + ivec3(0, k % 3 - 1, k / 3 - 1);
+        uint row;
+        if ((r >> 3) == brick)
+        row = (cell & EMPTY_BRICK) != 0u ? 0u : ((cell & SOLID_BRICK) != 0u ? 0xFFu
+            : bricks[base + uint((r.y & 7) >> 2) + 2u * uint(r.z & 7)] >> (8u * uint(r.y & 3)) & 0xFFu);
+        else
+        row = brickRow(r);
+        uint three;
+        if (x == 0)
+        three = (row << 1 & 6u) | (brickRow(r - ivec3(1, 0, 0)) >> 7);
+        else if (x == 7)
+        three = (row >> 6) | (brickRow(r + ivec3(1, 0, 0)) & 1u) << 2;
+        else
+        three = row >> (x - 1) & 7u;
+        bits |= three << (3 * k);
+    }
+    return bits;
+}
+
+// The sub-voxels of the column at `i` along a face across `axis` and `j` along its other side,
+// those of `layers` (a bit each, from the bottom up the axis), as a mask has them, bit x + 4y + 16z
+uvec2 columnBits(uint axis, uint i, uint j, uint layers) {
+    if (axis == 0u) {
+        uint bits = layers << (4u * i + 16u * (j & 1u));
+        return j < 2u ? uvec2(bits, 0u) : uvec2(0u, bits);
+    }
+    if (axis == 1u) {
+        uint bits = ((layers & 1u) | (layers & 2u) << 3 | (layers & 4u) << 6 | (layers & 8u) << 9) << (j + 16u * (i & 1u));
+        return i < 2u ? uvec2(bits, 0u) : uvec2(0u, bits);
+    }
+    uint column = 1u << (i + 4u * j);
+    return uvec2(column * ((layers & 1u) | (layers & 2u) << 15), column * ((layers >> 2) & 1u | (layers & 8u) << 13));
+}
+
 // Value noise over a face, its lattice on the corners of cells `1 << k` voxels across: the values
 // at the four corners of the cell holding voxel `c` (along the face's two axes)
 vec4 faceNoise(uvec2 c, uint k, uint salt) {
@@ -960,11 +1016,12 @@ vec4 faceNoise(uvec2 c, uint k, uint salt) {
         float(hash(x.x ^ y.y) & 0xFFFFu), float(hash((x.x + 73856093u) ^ y.y) & 0xFFFFu)) / 65535.0;
 }
 
-// The noise at sub-voxel `s` (0-4 across the voxel, along the face's two axes) of voxel `c`
-float noiseAt(vec4 n, uvec2 c, uint k, vec2 s) {
-    vec2 f = (vec2(c & ((1u << k) - 1u)) * 4.0 + s) / float(4u << k);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(n.x, n.y, f.x), mix(n.z, n.w, f.x), f.y);
+// How far across the noise's cell of faceNoise(), eased, the middles of the four sub-voxels of voxel
+// `c` are along one side of a face: the noise at a sub-voxel's then a mix of the corners' by these
+// along one side, then the other, worked out once a side for all sixteen columns of a face
+vec4 noiseFractions(uint c, uint k) {
+    vec4 f = (vec4(float(c & ((1u << k) - 1u)) * 4.0) + vec4(0.5, 1.5, 2.5, 3.5)) / float(4u << k);
+    return f * f * (3.0 - 2.0 * f);
 }
 
 // The sub-voxels of a voxel of rock at `g` in the whole landscape, with its faces open as
@@ -973,13 +1030,21 @@ float noiseAt(vec4 n, uvec2 c, uint k, vec2 s) {
 // from two finer noises, ledges along the steep faces where layers of the rock stand in or out, and
 // cracks where a coarser noise crosses its middle, cut in up to two voxels deep. Tops are only
 // carved a little.
-uvec2 rockMask(uvec3 g, uint open) {
+// `halved`, for a voxel only split two ways each way, works out a column in four, the middle of each
+// eighth's face, and carves whole eighths: as halveMask() would leave the 4x4x4 of it, but for the
+// cracks, a sub-voxel wide, which hardly ever take a whole eighth there, so are left out
+uvec2 rockMask(uvec3 g, uint open, bool halved) {
     uvec2 mask = uvec2(0xFFFFFFFFu);
+    uint first = halved ? 1u : 0u;
+    uint step = halved ? 2u : 1u;
     for (uint f = 0; f < 6; f++) {
         uint k = (open >> (2 * f)) & 3u;
         if (k > 1u)
         continue;
         uint a = f >> 1;
+        // From the voxel beyond only cracks reach the top or bottom of this one
+        if (halved && k == 1u && a == 2u)
+        continue;
         bool up = (f & 1u) != 0;
         uint ua = (a + 1) % 3;
         uint va = (a + 2) % 3;
@@ -987,35 +1052,58 @@ uvec2 rockMask(uvec3 g, uint open) {
         // stepped back a voxel carries on from its neighbors without a seam
         uint salt = hash(f + 0x5eedu);
         uvec2 c = uvec2(g[ua], g[va]);
-        vec4 n16 = faceNoise(c, 2u, salt);
-        vec4 n32 = faceNoise(c, 3u, salt + 1u);
+        // Each noise across the voxel's 4x4 columns: along the face's first side at the edges of the
+        // noise's cell nearer and further along the second, then between those
         vec4 n64 = faceNoise(c, 4u, salt + 2u);
-        for (uint j = 0; j < 4; j++) {
-            for (uint i = 0; i < 4; i++) {
-                vec2 s = vec2(i, j) + 0.5;
-                float lump = 0.6 * noiseAt(n32, c, 3u, s) + 0.4 * noiseAt(n16, c, 2u, s);
-                float crack = noiseAt(n64, c, 4u, s);
-                float depth;
-                if (a == 2u) {
-                    depth = up ? 0.2 + 1.8 * lump : 0.5 + 3.0 * lump;
-                } else {
-                    // Layers of the rock about ten sub-voxels high, the same all round it, their
-                    // edges wandering a little, each standing out or in by a step or two
-                    float z = a == 0u ? float(c.y * 4u + j) : float(c.x * 4u + i);
-                    uint layer = uint((z + 10.0 * crack) / 12.0);
-                    depth = 0.3 + 3.4 * lump * lump + float(((layer * 0x9e3779b9u ^ (g.x >> 5) * 73856093u ^ (g.y >> 5) * 19349663u) * 0x85ebca6bu >> 16) % 3u) * 1.3;
+        vec4 fu64 = noiseFractions(c.x, 4u);
+        vec4 fv64 = noiseFractions(c.y, 4u);
+        vec4 near64 = mix(vec4(n64.x), vec4(n64.y), fu64);
+        vec4 far64 = mix(vec4(n64.z), vec4(n64.w), fu64);
+        // A face of the voxel beyond, carved into this one, reaches it only where a crack does, or
+        // a ledge on a side, so its tops and bottoms need only the cracks
+        bool lumps = k == 0u || a != 2u;
+        vec4 near32 = vec4(0), far32 = vec4(0), near16 = vec4(0), far16 = vec4(0), fv32 = vec4(0), fv16 = vec4(0);
+        if (lumps) {
+            vec4 n32 = faceNoise(c, 3u, salt + 1u);
+            vec4 n16 = faceNoise(c, 2u, salt);
+            vec4 fu32 = noiseFractions(c.x, 3u);
+            vec4 fu16 = noiseFractions(c.x, 2u);
+            fv32 = noiseFractions(c.y, 3u);
+            fv16 = noiseFractions(c.y, 2u);
+            near32 = mix(vec4(n32.x), vec4(n32.y), fu32);
+            far32 = mix(vec4(n32.z), vec4(n32.w), fu32);
+            near16 = mix(vec4(n16.x), vec4(n16.y), fu16);
+            far16 = mix(vec4(n16.z), vec4(n16.w), fu16);
+        }
+        uint ledges = (g.x >> 5) * 73856093u ^ (g.y >> 5) * 19349663u;
+        for (uint j = first; j < 4; j += step) {
+            for (uint i = first; i < 4; i += step) {
+                float crack = mix(near64[i], far64[i], fv64[j]);
+                float depth = 0.0;
+                if (lumps) {
+                    float lump = 0.6 * mix(near32[i], far32[i], fv32[j]) + 0.4 * mix(near16[i], far16[i], fv16[j]);
+                    if (a == 2u) {
+                        depth = up ? 0.2 + 1.8 * lump : 0.5 + 3.0 * lump;
+                    } else {
+                        // Layers of the rock about ten sub-voxels high, the same all round it, their
+                        // edges wandering a little, each standing out or in by a step or two
+                        float z = a == 0u ? float(c.y * 4u + j) : float(c.x * 4u + i);
+                        uint layer = uint((z + 10.0 * crack) / 12.0);
+                        depth = 0.3 + 3.4 * lump * lump + float(((layer * 0x9e3779b9u ^ ledges) * 0x85ebca6bu >> 16) % 3u) * 1.3;
+                    }
                 }
-                if (abs(crack - 0.5) < 0.018)
+                if (!halved && abs(crack - 0.5) < 0.018)
                 depth = 7.5;
-                int cut = clamp(int(depth) - int(k) * 4, 0, 4);
-                for (int l = 0; l < cut; l++) {
-                    uvec3 sc;
-                    sc[a] = up ? uint(3 - l) : uint(l);
-                    sc[ua] = i;
-                    sc[va] = j;
-                    uint b = sc.x + 4u * sc.y + 16u * sc.z;
-                    mask[b >> 5] &= ~(1u << (b & 31u));
-                }
+                uint cut = uint(clamp(int(depth) - int(k) * 4, 0, 4));
+                // An eighth goes only if both its layers do
+                if (halved)
+                cut &= ~1u;
+                // The first `cut` layers in from the face
+                uint layers = up ? (0xF0u >> cut) & 0xFu : (1u << cut) - 1u;
+                uvec2 bits = columnBits(a, i, j, layers);
+                if (halved)
+                bits |= columnBits(a, i - 1u, j, layers) | columnBits(a, i, j - 1u, layers) | columnBits(a, i - 1u, j - 1u, layers);
+                mask &= ~bits;
             }
         }
     }
@@ -1100,30 +1188,33 @@ uvec2 leafMask(uvec3 g) {
 // Only the top of the ground is smoothed: false, with nothing worked out, for a voxel with more
 // over it.
 bool groundMask(ivec3 c, uint cell, out uvec2 mask, out vec4 corners, out uint open) {
-    ivec3 brick = c >> 3;
-    const ivec3 up = ivec3(0, 0, 1);
     mask = uvec2(0xFFFFFFFFu);
     corners = vec4(1);
     open = 0xAAAu;
-    if (solidNear(c + up, brick, cell))
+    uint round_about = around(c, cell);
+    // Which of the nine columns round about, k = (x + 1) + 3 (y + 1), have ground level with this
+    // voxel, which have more over it, and which have none under that
+    uint level = (round_about >> 9) & 0x1FFu;
+    uint over = (round_about >> 18) & 0x1FFu;
+    uint under = round_about & 0x1FFu;
+    if ((over & 0x10u) != 0u)
     return false;
     // How high the ground is over each column round about, from the voxel's bottom: 1 level with
     // it, 2 or more over it, 0 a voxel lower. Where it drops further it's a cliff, or a wall, whose
-    // edge is kept as it is, so it's taken to be level with it.
-    float t[9];
-    uint sides = 0u;
-    for (int k = 0; k < 9; k++) {
-        ivec3 col = c + ivec3(k % 3 - 1, k / 3 - 1, 0);
-        bool here = k == 4 || solidNear(col, brick, cell);
-        sides |= here ? 0u : 1u << k;
-        t[k] = here ? (k == 4 || !solidNear(col + up, brick, cell) ? 1.0 : 2.0) : (solidNear(col - up, brick, cell) ? 0.0 : 1.0);
+    // edge is kept as it is, so it's taken to be level with it. Counted over the four columns round
+    // each corner of the voxel: one more for each a step up, one less for each a step down.
+    uint higher = level & over;
+    uint lower = ~level & under & 0x1FFu;
+    open = ((level >> 3) & 1u) * 2u | ((level >> 5) & 1u) * 8u | ((level >> 1) & 1u) * 32u | ((level >> 7) & 1u) * 128u
+        | (under >> 4 & 1u) * 512u;
+    // Flat all round, the most of it: the lower half of the voxel solid
+    if ((higher | lower) == 0u) {
+        corners = vec4(0.5);
+        mask = uvec2(0xFFFFFFFFu, 0u);
+        return true;
     }
-    corners = vec4(t[0] + t[1] + t[3] + t[4], t[1] + t[2] + t[4] + t[5], t[3] + t[4] + t[6] + t[7], t[4] + t[5] + t[7] + t[8]) * 0.25 - 0.5;
-    open = ((sides >> 3) & 1u) == 0u ? 2u : 0u;
-    open |= (((sides >> 5) & 1u) == 0u ? 2u : 0u) << 2;
-    open |= (((sides >> 1) & 1u) == 0u ? 2u : 0u) << 4;
-    open |= (((sides >> 7) & 1u) == 0u ? 2u : 0u) << 6;
-    open |= (solidNear(c - up, brick, cell) ? 2u : 0u) << 8;
+    const uvec4 ROUND = uvec4(0x1Bu, 0x36u, 0xD8u, 0x1B0u);
+    corners = (4.0 + vec4(bitCount(uvec4(higher) & ROUND)) - vec4(bitCount(uvec4(lower) & ROUND))) * 0.25 - 0.5;
     mask = uvec2(0);
     for (uint j = 0; j < 4; j++) {
         for (uint i = 0; i < 4; i++) {
@@ -1131,10 +1222,7 @@ bool groundMask(ivec3 c, uint cell, out uvec2 mask, out vec4 corners, out uint o
             float s = mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y);
             // Each sub-voxel whose middle is under it
             uint layers = uint(clamp(ceil(s * 4.0 - 0.5), 0.0, 4.0));
-            for (uint l = 0; l < layers; l++) {
-                uint b = i + 4u * j + 16u * l;
-                mask[b >> 5] |= 1u << (b & 31u);
-            }
+            mask |= columnBits(2u, i, j, (1u << layers) - 1u);
         }
     }
     return true;
@@ -1223,6 +1311,7 @@ uint detailHit(uint cell, uvec3 coord, ivec3 shift, vec3 origin, vec3 dir, vec3 
     uvec2 mask;
     uint open = 0u;
     vec4 corners = vec4(1);
+    bool halved = d > view.detail.x * vpm;
     // Ground under smoothed ground, seen down through that, lit as the top of the voxel over it
     bool under = false;
     if (ground) {
@@ -1242,9 +1331,8 @@ uint detailHit(uint cell, uvec3 coord, ivec3 shift, vec3 origin, vec3 dir, vec3 
         // Rock with no open face near it isn't carved at all
         if (open == 0xAAAu)
         return 1u;
-        mask = rockMask(g, open);
+        mask = rockMask(g, open, halved);
     }
-    bool halved = d > view.detail.x * vpm;
     if (halved)
     mask = halveMask(mask);
     ivec3 sub;
@@ -1300,6 +1388,30 @@ uint detailHit(uint cell, uvec3 coord, ivec3 shift, vec3 origin, vec3 dir, vec3 
     return 2u;
 }
 
+// Fine detail for a ray from `origin` along `dir` that's just met a voxel of the main world, `hit`,
+// as detailHit() has it: 0 if it goes on through, `through` along it being where it leaves the
+// voxel; 1 for the whole voxel, as it is; 2 for a sub-voxel, `hit` then saying which and where
+uint detailAt(inout Hit hit, vec3 origin, vec3 dir, out float through) {
+    vec3 inv_dir = clamp(1.0 / dir, vec3(-FLT_MAX), vec3(FLT_MAX));
+    vec3 sgn_dir = sign(inv_dir);
+    through = hit.t;
+    float t;
+    uint fine, fine_face;
+    uint kind = detailHit(brickCell(MAIN, ivec3(hit.coord) >> 3), hit.coord, hit.shift, origin, dir, inv_dir, sgn_dir, hit.t, hit.axis, t, fine, fine_face);
+    if (kind == 0u) {
+        vec3 out_t = (vec3(hit.coord) + 0.5 * (1.0 + sgn_dir) - origin) * inv_dir;
+        through = min(out_t.x, min(out_t.y, out_t.z));
+    } else if (kind == 2u) {
+        // A sub-voxel, lit as a face of the whole voxel
+        hit.fine = fine;
+        hit.t = t;
+        hit.axis = fine_face >> 1;
+        hit.normal = vec3(faceStep(fine_face));
+        hit.local_normal = hit.normal;
+    }
+    return kind;
+}
+
 // Whether the sun's kept off sub-voxel `sub` of fine detail in the voxel at `coord` of the main
 // world, through its face `fine_face`, by the sub-voxels of it and of the voxels next to it: the
 // overhangs of ledges and the sides of cracks. Two voxels' worth of sub-voxels towards the sun at
@@ -1327,7 +1439,7 @@ float fineShadow(ivec3 coord, ivec3 sub, uint fine_face, vec3 towards, bool halv
                 if ((cell & EMPTY_BRICK) == 0u && ((cell & SOLID_BRICK) != 0u || brickVoxel(MAIN, cell, uvec3(v & 7)))) {
                     uint material = (cell & SOLID_BRICK) != 0u ? cell & 0xFFu : brickMaterial(MAIN, cell, uvec3(v & 7));
                     uvec3 g = landscapeCoord(MAIN, uvec3(v));
-                    mask = detailRock(material) ? rockMask(g, detailOpen(v, cell, true)) : (detailLeaf(material) ? leafMask(g) : uvec2(0xFFFFFFFFu));
+                    mask = detailRock(material) ? rockMask(g, detailOpen(v, cell, true), halved) : (detailLeaf(material) ? leafMask(g) : uvec2(0xFFFFFFFFu));
                     if (halved)
                     mask = halveMask(mask);
                 }
@@ -1349,7 +1461,6 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
     hit.level = level;
     hit.instance = 0;
     hit.fine = 0;
-    bool detail = FINE && g_detail && level == MAIN;
     vec3 size = vec3(levelSize(level));
     vec3 inv_dir = 1. / dir;
     vec3 sgn_dir = sign(inv_dir);
@@ -1432,9 +1543,6 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
             bool solid_brick = (cell & SOLID_BRICK) != 0;
             ivec3 shift = ivec3(0);
             bool found = false;
-            float fine_t = 0;
-            uint fine = 0;
-            uint fine_face = 0;
             // Inner traversal over the voxels of this brick, from the one the ray comes in at. The
             // voxel's checked in one place only, as the shader has a copy of all this for every
             // ray it traces.
@@ -1459,9 +1567,9 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
                     } else {
                         occupied = solid_brick || voxelHit(level, cell, brick, coord, through_water, shift);
                     }
-                    // Near the camera it may be split into sub-voxels the ray can pass between
-                    if (occupied && enter >= ignore_until
-                        && (!detail || detailHit(cell, coord, shift, origin, dir, inv_dir, sgn_dir, enter, stepped_axis, fine_t, fine, fine_face) != 0u)) {
+                    // Near the camera it may be split into sub-voxels the ray can pass between, which
+                    // traceWorld() looks at, out of this loop, see detailAt()
+                    if (occupied && enter >= ignore_until) {
                         found = true;
                         break;
                     }
@@ -1509,14 +1617,6 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
                 hit.local_normal = hit.normal;
                 hit.t = tmin + enter;
                 hit.shift = shift;
-                // A sub-voxel, lit as a face of the whole voxel
-                if (fine != 0u) {
-                    hit.fine = fine;
-                    hit.t = tmin + fine_t;
-                    hit.axis = fine_face >> 1;
-                    hit.normal = vec3(faceStep(fine_face));
-                    hit.local_normal = hit.normal;
-                }
                 return true;
             }
         }
@@ -1875,6 +1975,19 @@ bool traceWorld(vec3 origin, vec3 dir, bool through_water, float max_distance, o
         vec3 from = level == NEAR ? toNear(origin) : origin + dir * start;
         float reach = level == NEAR ? max_distance * s : max_distance - start;
         if (traverse(level, from, dir, through_water, reach, ignore_until, hit, steps)) {
+            // Fine detail is looked at here rather than in traverse()'s loops, so they keep only
+            // what they need in hand for every ray, the many to the sun and for bounce light too.
+            // A ray that goes through between the sub-voxels carries on from the middle of the
+            // voxel, leaving that out.
+            float through;
+            if (FINE && g_detail && level == MAIN && detailAt(hit, from, dir, through) == 0u) {
+                float middle = 0.5 * (hit.t + through);
+                ignore_until = 0.5 * (through - middle);
+                start += middle;
+                if (start > max_distance)
+                return false;
+                continue;
+            }
             hit.t = level == NEAR ? hit.t / s : hit.t + start;
             return true;
         }

@@ -1,7 +1,7 @@
 #version 460
 
 // Runs after post.comp: builds the image shown, at the window's resolution, out of the smaller one
-// rendered. Every frame the rendered pixels are looked through a different spot within them (see
+// rendered, then on High and Ultra sharpens it in a second pass, see sharpen(). Every frame the rendered pixels are looked through a different spot within them (see
 // pixelJitter()), so over a few frames they see finer detail than any one frame has. Each window
 // pixel keeps what it's gathered so far, following its surface from where it was on screen last
 // frame, and takes in the rendered pixels that landed near it this frame. What's changed since,
@@ -22,7 +22,8 @@ layout(push_constant) uniform PushConstants {
     // How much the most that's been gathered counts for against a new pixel landing right on
     // a window pixel's center: more is smoother but slower to catch up
     float most;
-    float pad;
+    // How much UPSCALE_SHARPEN sharpens, 0 to 1
+    float sharpness;
 } pc;
 
 // Has to match the UPSCALE_* constants in main.rs
@@ -30,6 +31,12 @@ const uint UPSCALE_HISTORY = 1; // Last frame's image is there to use
 // Cheaper for slower graphics cards: last frame's image is read between its four nearest pixels
 // rather than its sixteen, which softens it a little more as it moves
 const uint UPSCALE_FAST = 2;
+// A second pass, after the one that gathers: sharpens what it gathered into the image shown, see
+// sharpen(). The gathering pass then leaves the image shown alone. Run with the other frame's
+// descriptor set, whose historyIn is what this frame's gathering wrote.
+const uint UPSCALE_SHARPEN = 4;
+// The gathering pass of a frame that's sharpened after: it doesn't write the image shown
+const uint UPSCALE_SHARPENED = 8;
 
 // Tone mapped, from post.comp
 layout(set = 0, binding = 0, rgba8) readonly uniform image2D current;
@@ -105,11 +112,48 @@ vec4 sampleHistory(vec2 pos) {
     return max(sum, vec4(0));
 }
 
+// Sharpens what's been gathered, as AMD's FidelityFX RCAS does: each pixel pushed away from the four
+// beside it by as much as can be without going past the darkest or brightest of them, so edges
+// come out crisp without dark or light rims round them, and flat parts and noise are left alone.
+// Gathering over frames softens what moves, and rendering at under half the window's resolution
+// softens the edges of the voxels; this gets most of that back for a fifth of a millisecond at 1080p
+// on a 4050 laptop.
+void sharpen(ivec2 p, ivec2 size) {
+    vec3 e = imageLoad(historyIn, p).rgb;
+    vec3 b = imageLoad(historyIn, ivec2(p.x, max(p.y - 1, 0))).rgb;
+    vec3 d = imageLoad(historyIn, ivec2(max(p.x - 1, 0), p.y)).rgb;
+    vec3 f = imageLoad(historyIn, ivec2(min(p.x + 1, size.x - 1), p.y)).rgb;
+    vec3 h = imageLoad(historyIn, ivec2(p.x, min(p.y + 1, size.y - 1))).rgb;
+    vec3 lo = min(min(b, d), min(f, h));
+    vec3 hi = max(max(b, d), max(f, h));
+    // How far each way the pixel can be pushed before one of the four would go past black or white
+    vec3 from_lo = min(lo, e) / (4.0 * hi + 1e-4);
+    vec3 from_hi = (1.0 - max(hi, e)) / (4.0 * lo - 4.0 - 1e-4);
+    vec3 lobes = max(-from_lo, from_hi);
+    // No more than RCAS's limit, a quarter less a sixteenth
+    float lobe = max(-0.1875, min(max(lobes.r, max(lobes.g, lobes.b)), 0.0)) * pc.sharpness;
+    // Less where the middle stands out alone from all four, as a speck of noise does
+    float le = dot(e, vec3(0.5, 1.0, 0.5));
+    float lb = dot(b, vec3(0.5, 1.0, 0.5));
+    float ld = dot(d, vec3(0.5, 1.0, 0.5));
+    float lf = dot(f, vec3(0.5, 1.0, 0.5));
+    float lh = dot(h, vec3(0.5, 1.0, 0.5));
+    float range = max(max(max(lb, ld), max(lf, lh)), le) - min(min(min(lb, ld), min(lf, lh)), le);
+    float noise = clamp(abs(0.25 * (lb + ld + lf + lh) - le) / max(range, 1e-4), 0.0, 1.0);
+    lobe *= 1.0 - 0.5 * noise;
+    vec3 sharp = (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);
+    imageStore(outputImage, p, vec4(clamp(sharp, 0.0, 1.0), 1));
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(outputImage);
     if (any(greaterThanEqual(p, size)))
     return;
+    if ((pc.flags & UPSCALE_SHARPEN) != 0) {
+        sharpen(p, size);
+        return;
+    }
 
     ivec2 rendered = imageSize(current);
     vec2 scale = vec2(rendered) / vec2(size);
@@ -199,5 +243,6 @@ void main() {
     }
 
     imageStore(historyOut, p, vec4(result, gathered));
+    if ((pc.flags & UPSCALE_SHARPENED) == 0)
     imageStore(outputImage, p, vec4(result, 1));
 }
