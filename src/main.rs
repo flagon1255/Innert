@@ -944,12 +944,14 @@ struct UpscaleConstants {
     frame: u32,
     flags: u32,
     most: f32,
-    padding: f32,
+    sharpness: f32,
 }
 
 // Has to match upscale.comp
 const UPSCALE_HISTORY: u32 = 1;
 const UPSCALE_FAST: u32 = 2;
+const UPSCALE_SHARPEN: u32 = 4;
+const UPSCALE_SHARPENED: u32 = 8;
 
 #[derive(BufferContents, Clone, Copy)]
 #[repr(C)]
@@ -1459,6 +1461,8 @@ struct App {
     view_distance: f32,
     reflections: bool,
     fast_upscale: bool,
+    // quality::Settings::sharpness, `--set sharpness=0.5`
+    sharpness: f32,
     // Picked in the settings, put in place at the start of the next frame
     pending_quality: Option<quality::Preset>,
 
@@ -3445,6 +3449,7 @@ impl App {
             view_distance: setting("view_distance").and_then(|v| v.parse().ok()).unwrap_or(preset.view_distance),
             reflections: flag("reflections", preset.reflections),
             fast_upscale: flag("fast_upscale", preset.fast_upscale),
+            sharpness: setting("sharpness").and_then(|v| v.parse().ok()).unwrap_or(preset.sharpness),
             pending_quality: None,
             haze: setting("haze").and_then(|v| v.parse().ok()).unwrap_or(0.0012),
             shafts,
@@ -5460,6 +5465,7 @@ impl App {
         self.view_distance = s.view_distance;
         self.reflections = s.reflections;
         self.fast_upscale = s.fast_upscale;
+        self.sharpness = s.sharpness;
         self.shafts.quality = s.sun_shafts;
         baked::set_live(s.live_npcs);
         water::set_flowing_area((s.flowing_water_m * self.world.voxels_per_meter as f32) as u32);
@@ -7053,6 +7059,7 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.camera.fov, 0.0..=180.0).text("FOV"));
                 ui.add(egui::Slider::new(&mut self.render_scale, 0.125..=2.0).text("Render Scale While Moving"));
                 ui.add(egui::Slider::new(&mut self.still_render_scale, 0.125..=2.0).text("Render Scale When Still"));
+                ui.add(egui::Slider::new(&mut self.sharpness, 0.0..=1.0).text("Sharpening"));
                 if let Some(note) = &render_note {
                     ui.label(RichText::new(note).size(12.0).color(Color32::from_gray(190)));
                 }
@@ -7088,7 +7095,7 @@ impl App {
                         if ui.checkbox(&mut self.smooth_terrain, "Smooth Light on Rock and Ground").changed() {
                             self.reset_accum = true;
                         }
-                        if ui.checkbox(&mut self.fine_detail, "Fine Rock, Leaves and Ground Near You (experimental)").changed() {
+                        if ui.checkbox(&mut self.fine_detail, "Fine Rock, Leaves and Ground Near You").changed() {
                             self.reset_accum = true;
                         }
                         if ui.checkbox(&mut self.falling_leaves, "Falling Leaves").changed() {
@@ -7722,6 +7729,9 @@ impl App {
         // Up to the window's resolution: gathered over frames when shaded at or below it, otherwise
         // just averaged down or stretched
         let upscale = shaded && render_extent[0] <= resample_extent[0] && render_extent[1] <= resample_extent[1];
+        // Then sharpened, in a second pass over what was gathered, see sharpen() in upscale.comp
+        let sharpen = upscale && self.sharpness > 0.0;
+        let mut sharpen_constants = None;
         let (pipeline, set) = if upscale {
             (self.upscale_pipeline.clone(), rcx.images.upscale_sets[parity].clone())
         } else {
@@ -7747,12 +7757,15 @@ impl App {
                 pixel_to_ray: top_rows(&pixel_to_ray),
                 previous_world_to_pixel: top_rows(&previous.unwrap_or(world_to_window)),
                 frame: push_constants.frame,
-                flags: if previous.is_some() { UPSCALE_HISTORY } else { 0 } | if self.fast_upscale { UPSCALE_FAST } else { 0 },
+                flags: if previous.is_some() { UPSCALE_HISTORY } else { 0 } | if self.fast_upscale { UPSCALE_FAST } else { 0 } | if sharpen { UPSCALE_SHARPENED } else { 0 },
                 // Smoother once the view settles, quicker to catch up while it moves
                 most: if self.still_frames >= 2 { 12.0 } else { 4.0 },
-                padding: 0.0,
+                sharpness: self.sharpness.clamp(0.0, 1.0),
             };
             builder.push_constants(pipeline.layout().clone(), 0, constants).unwrap();
+            if sharpen {
+                sharpen_constants = Some(UpscaleConstants { flags: UPSCALE_SHARPEN, ..constants });
+            }
         } else {
             self.last_world_to_window = None;
         }
@@ -7765,6 +7778,17 @@ impl App {
                     1,
                 ])
                 .unwrap();
+        }
+        // The other frame's set reads as its history what this frame's gathering just wrote
+        if let Some(constants) = sharpen_constants {
+            builder
+                .bind_descriptor_sets(PipelineBindPoint::Compute, pipeline.layout().clone(), 0, vec![rcx.images.upscale_sets[1 - parity].clone()])
+                .unwrap()
+                .push_constants(pipeline.layout().clone(), 0, constants)
+                .unwrap();
+            unsafe {
+                builder.dispatch([resample_extent[0].div_ceil(8), resample_extent[1].div_ceil(8), 1]).unwrap();
+            }
         }
 
         let mut info = BlitImageInfo::images(
@@ -8450,6 +8474,19 @@ mod tests {
         let view = &shafts[shafts.find("uniform View {").unwrap()..];
         let view = &view[..view.find("} view;").unwrap()];
         assert!(view.contains("vec4 unused[8];") && view.trim_end().ends_with("vec4 detail;"));
+    }
+
+    /// upscale.comp's flags are the ones sent, the sharpening pass among them, and its push
+    /// constants still fit in the 128 bytes every card has room for
+    #[test]
+    fn upscale_flags_match_the_shader() {
+        let upscale = include_str!("../shaders/upscale.comp");
+        for (name, value) in [("UPSCALE_HISTORY", UPSCALE_HISTORY), ("UPSCALE_FAST", UPSCALE_FAST), ("UPSCALE_SHARPEN", UPSCALE_SHARPEN), ("UPSCALE_SHARPENED", UPSCALE_SHARPENED)] {
+            assert!(upscale.contains(&format!("const uint {name} = {value};")), "{name}");
+        }
+        assert_eq!([UPSCALE_HISTORY, UPSCALE_FAST, UPSCALE_SHARPEN, UPSCALE_SHARPENED].iter().fold(0, |a, f| a | f).count_ones(), 4);
+        assert!(std::mem::size_of::<UpscaleConstants>() <= 128);
+        assert!(upscale.contains("float sharpness;"));
     }
 
     /// The materials split into sub-voxels are the rock, leaves and ground worldgen makes, by id

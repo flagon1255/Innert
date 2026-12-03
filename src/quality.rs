@@ -71,6 +71,11 @@ pub struct Settings {
     pub reflections: bool,
     /// The cheaper way of building the shown image from the rendered one, see shaders\upscale.comp
     pub fast_upscale: bool,
+    /// How much the shown image is sharpened once it's built from the rendered one, 0 to 1, see
+    /// sharpen() in shaders\upscale.comp: a second pass over the window's pixels, about a fifth of a
+    /// millisecond at 1080p on a 4050 laptop, so only on High and Ultra, where the block edges
+    /// softened by rendering at under half the window's resolution show most
+    pub sharpness: f32,
     /// How far across, in meters, the water flows around the camera; further off it keeps still
     /// till the camera comes near
     pub flowing_water_m: f32,
@@ -85,9 +90,9 @@ pub struct Settings {
     /// about a twentieth more of tracing a busy town square's rays at 40 meters
     pub live_npcs: u32,
     /// Rock, leaves and ground near the camera split into 4x4x4 sub-voxels, 64 to a meter, made up
-    /// from the voxels as rays come to them, see detailHit() in shaders\traverse.comp. Experimental:
-    /// off in every preset, as it costs 2-4 ms on a 4050 laptop on Medium where rock or ground fill
-    /// the view; `--set fine_detail=on` or the settings to try it; never anything on Low.
+    /// from the voxels as rays come to them, see detailHit() in shaders\traverse.comp. On in High and
+    /// Ultra; off in Medium, where it's still a millisecond or two on a 4050 laptop where rock or
+    /// leaves fill the view, `--set fine_detail=on` or the settings to have it; never anything on Low.
     pub fine_detail: bool,
     /// Out to how far, in meters, voxels are split four ways each way, then two ways
     pub detail_m: [f32; 2],
@@ -128,7 +133,9 @@ impl Preset {
         // High is how the game has always looked. Low is for 60 frames a second at 1080p on a
         // GTX 960, a quarter as fast as an RTX 4050 laptop's.
         let high = Settings {
-            render_scale: 0.45,
+            // Half the window's resolution each way, sharpened after, so the edges of the voxels stay
+            // crisp: a millisecond more than the 0.45 it was on a 4050 laptop at 1080p
+            render_scale: 0.5,
             shadows: true,
             ambient_occlusion: true,
             bounce_light: true,
@@ -141,11 +148,12 @@ impl Preset {
             view_distance: 1.0,
             reflections: true,
             fast_upscale: false,
+            sharpness: 0.8,
             flowing_water_m: 64.0,
             world_width_m: 224,
             voxels_per_meter: 16,
             live_npcs: crate::baked::LIVE_RANGE,
-            fine_detail: false,
+            fine_detail: true,
             // A sub-voxel's about a pixel across at 10 m at High's render scale, half of one at 20 m
             detail_m: [14.0, 24.0],
             smooth_ground: true,
@@ -162,6 +170,7 @@ impl Preset {
                 view_distance: 1.0,
                 reflections: false,
                 fast_upscale: true,
+                sharpness: 0.0,
                 flowing_water_m: 32.0,
                 // Only those near enough for their stepping to show
                 live_npcs: 18,
@@ -175,14 +184,17 @@ impl Preset {
                 render_scale: 0.4,
                 sun_shafts: shafts::Quality::Low,
                 fast_upscale: true,
+                sharpness: 0.0,
                 flowing_water_m: 48.0,
                 live_npcs: 28,
+                fine_detail: false,
                 detail_m: [10.0, 16.0],
                 ..high
             },
             Preset::High => high,
-            // At the window's own resolution, for cards a few times faster than a 4050 laptop's
-            Preset::Ultra => Settings { render_scale: 1.0, ..high },
+            // At the window's own resolution, for cards a few times faster than a 4050 laptop's,
+            // sharpened less, as nothing's softened by being stretched
+            Preset::Ultra => Settings { render_scale: 1.0, sharpness: 0.5, ..high },
         }
     }
 }
@@ -374,13 +386,13 @@ mod tests {
         assert_eq!(suited("NVIDIA GeForce RTX 3080", 0x10de, true, 4 * GB), Preset::Medium);
     }
 
-    /// Fine detail is experimental: off in every preset, and Low has no range for it at all, so even
-    /// turned on it splits nothing there. Smooth steps of ground are on in every preset, smooth light
-    /// on rock and ground in all but Low.
+    /// Fine detail is on in High and Ultra, off in Medium and Low, and Low has no range for it at
+    /// all, so even turned on it splits nothing there. Smooth steps of ground are on in every preset,
+    /// smooth light on rock and ground in all but Low.
     #[test]
-    fn fine_detail_is_off_and_smooth_land_on_by_default() {
+    fn fine_detail_on_in_high_and_smooth_land_on_by_default() {
         for p in Preset::ALL {
-            assert!(!p.settings().fine_detail, "{}", p.name());
+            assert_eq!(p.settings().fine_detail, matches!(p, Preset::High | Preset::Ultra), "{}", p.name());
             assert!(p.settings().smooth_ground, "{}", p.name());
             assert_eq!(p.settings().smooth_terrain, p != Preset::Low, "{}", p.name());
         }
@@ -391,6 +403,17 @@ mod tests {
         }
         assert!(said_on("on") && said_on("1") && said_on("true"));
         assert!(!said_on("off") && !said_on("0") && !said_on(""));
+    }
+
+    /// Sharpening's a pass of its own over the window's pixels, so Low and Medium, kept as fast as
+    /// they were, go without; High and Ultra have it, Ultra less, as it's rendered at the window's
+    /// resolution
+    #[test]
+    fn only_high_and_ultra_are_sharpened() {
+        assert_eq!(Preset::Low.settings().sharpness, 0.0);
+        assert_eq!(Preset::Medium.settings().sharpness, 0.0);
+        let (high, ultra) = (Preset::High.settings().sharpness, Preset::Ultra.settings().sharpness);
+        assert!(high > 0.0 && high <= 1.0 && ultra > 0.0 && ultra < high);
     }
 
     #[test]
@@ -406,6 +429,9 @@ mod tests {
     fn lower_presets_draw_fewer_pixels() {
         let scales: Vec<f32> = Preset::ALL.iter().map(|p| p.settings().render_scale).collect();
         assert!(scales.windows(2).all(|w| w[0] <= w[1]));
-        assert_eq!(Preset::High.settings().render_scale, 0.45);
+        assert_eq!(Preset::High.settings().render_scale, 0.5);
+        // Low and Medium as they were, so they're no slower
+        assert_eq!(Preset::Low.settings().render_scale, 0.33);
+        assert_eq!(Preset::Medium.settings().render_scale, 0.4);
     }
 }
