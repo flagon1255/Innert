@@ -1163,7 +1163,7 @@ impl Terrain {
 
 /// A lump of rock `radii` meters along, across and up from `center`, its long side going `along`
 /// tipped up by `tilt`, lumpy all over, weathered as rock() says, with `moss` on its top
-fn stone(center: Vec3, along: Vec3, radii: Vec3, tilt: f32, moss: u8) -> Shape {
+pub(super) fn stone(center: Vec3, along: Vec3, radii: Vec3, tilt: f32, moss: u8) -> Shape {
     let side = normalize([-along[1], along[0], 0.0]);
     let along = normalize([along[0] * tilt.cos(), along[1] * tilt.cos(), tilt.sin()]);
     let up = cross(along, side);

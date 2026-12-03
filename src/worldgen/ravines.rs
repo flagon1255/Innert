@@ -432,9 +432,9 @@ impl Terrain {
             }
             let along = [along[0], along[1], 0.0];
             if upper {
-                shapes.push(Shape::slab([at[0], at[1], floor + 0.675 * h], along, STEP * 2.0, w, 0.75 * h).floored(floor));
+                shapes.push(Shape::slab([at[0], at[1], floor + 0.675 * h], along, STEP * 2.0, w, 0.75 * h).floored(floor).cragged());
             }
-            shapes.push(Shape::slab([at[0], at[1], floor + 0.35 * h], along, STEP * 2.0, w * 0.7, 1.2 * h).floored(floor));
+            shapes.push(Shape::slab([at[0], at[1], floor + 0.35 * h], along, STEP * 2.0, w * 0.7, 1.2 * h).floored(floor).cragged());
         };
         for (i, s) in steps.iter().enumerate() {
             cut(&mut shapes, [s.x, s.y], s.along, s.top, s.floor, s.width, true);
