@@ -65,8 +65,10 @@ Waiting for go (2026-11-29, "To backlog"):
     (from `finedetail`): rock carved in 3D (boulders, overhangs, lumps instead of stripes and
     terraces) and rock colour flowing across many voxels instead of one shade per block. Still 16
     voxels per metre; frame times, worldgen time and memory measured; side-by-sides with the
-    reference. Meanwhile `finedetail` is being readied to merge with smooth ground and smooth light
-    on rock and ground on by default (fine detail near you stays an opt-in).
+    reference. All of it stays on the `finedetail` branch, not AVI ("Just on another branch tho, on
+    the same that we did current"): `rockshapes` is folded into `finedetail` when done. On
+    `finedetail`, smooth ground and smooth light on rock and ground go on by default (fine detail near
+    you stays an opt-in).
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
