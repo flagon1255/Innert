@@ -155,7 +155,8 @@ impl Preset {
             Preset::Low => Settings {
                 render_scale: 0.33,
                 wind: false,
-                bloom: 0.0,
+                // Made from a sixteenth of the rendered pixels, a few hundredths of a millisecond
+                bloom: 0.2,
                 // The sky smeared towards the sun, a tenth of a millisecond on a 4050 laptop
                 sun_shafts: shafts::Quality::Low,
                 // Nearer than this the mountains fade away, which shows more than it saves
