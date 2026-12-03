@@ -7575,11 +7575,8 @@ impl App {
 
         // The fine detail and the smooth land only in a pipeline of their own, so they cost nothing
         // at all while they're off, see HotReloadComputePipeline::specialized()
-        let traverse = if self.fine_detail || self.smooth_ground || self.smooth_terrain {
-            self.render_pipeline.specialized()
-        } else {
-            (*self.render_pipeline).clone()
-        };
+        // (FINE and SMOOTH in shaders\traverse.comp)
+        let traverse = self.render_pipeline.specialized(u32::from(self.fine_detail) | u32::from(self.smooth_ground || self.smooth_terrain) << 1);
         builder
             .bind_pipeline_compute(traverse)
             .unwrap()
