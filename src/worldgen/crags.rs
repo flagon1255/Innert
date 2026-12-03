@@ -41,6 +41,24 @@ pub(super) const REACH: f32 = SWELL + KNOB;
 /// How steep the ground is, in voxels up a voxel across, where the rock starts to be shaped, and
 /// where it's shaped all it can be
 const STEEP: (f32, f32) = (1.3, 2.2);
+/// Gentler rocky hillsides, from about as steep as this, where the rock's shaped too, up to HILL_ROCK
+/// of all it can be; and from as steep as OUTCROPS, rock standing up out of the grass in outcrops,
+/// in patches about OUTCROP_SIZE meters across. There the rock only ever swells up out of the
+/// ground, never cut back under it, so that where bare rock and grass lie mixed, as they do on
+/// slopes like these, the one isn't cut down in slits between columns of the other.
+const HILLS: (f32, f32) = (1.0, 1.45);
+const OUTCROPS: (f32, f32) = (0.7, 0.95);
+const HILL_ROCK: f32 = 0.8;
+const OUTCROP_SIZE: f32 = 11.0;
+/// How many fewer outcrops there are in the jungle, whose trees already take the most bricks of any
+/// land, see memory.rs
+const JUNGLE_FEWER: f32 = 0.75;
+/// And lumps of rock swelling up out of it, up to LUMP meters high, about LUMP_SIZE across
+const LUMP: f32 = 1.0;
+const LUMP_SIZE: f32 = 2.8;
+/// Where the top of shaped rock is about this flat, in voxels up a voxel across, it's a ledge or a
+/// top, and moss, grass and earth gather on it, see Terrain::ledge()
+pub(super) const LEDGE: f32 = 0.75;
 /// How far round the steeps the land's shaped too, in meters, fading out
 const SPREAD: f32 = 1.5;
 /// Nothing's changed lower than this many meters above any water within REACH, so no hollow is
@@ -65,6 +83,8 @@ pub(super) struct Relief {
     ground: Vec<f32>,
     /// 0 to 1
     rocky: Vec<f32>,
+    /// How much the rock's shaped on gentler hillsides, only ever swelling up, 0 to 1, see HILLS
+    gentle: Vec<f32>,
     /// In voxels, see ABOVE_WATER
     floor: Vec<f32>,
     vpm: f32,
@@ -76,6 +96,8 @@ pub(super) struct Relief {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Crag {
     pub rocky: f32,
+    /// How much of that is for being steep, rather than on a gentler hillside, see HILLS
+    pub steep: f32,
     pub floor: f32,
     /// Below the top of the ground, it's only changed under this height
     pub lip: f32,
@@ -86,7 +108,7 @@ impl Relief {
         let vpm = heights.voxels_per_meter;
         let settings = &terrain.settings;
         let step = (SPACING * vpm).round().max(1.0) as i64;
-        let none = Relief { on: false, step, first: [0; 2], size: [0; 2], ground: Vec::new(), rocky: Vec::new(), floor: Vec::new(), vpm, seed: settings.seed };
+        let none = Relief { on: false, step, first: [0; 2], size: [0; 2], ground: Vec::new(), rocky: Vec::new(), gentle: Vec::new(), floor: Vec::new(), vpm, seed: settings.seed };
         // Nothing's shaped on the floating islands of the sky isles, whose undersides are shaped
         // already
         if !carved() || land_of(settings.seed) == Land::Sky {
@@ -136,12 +158,23 @@ impl Relief {
         }
 
         // How steep it is at each point, over a few points either way, so lone steps don't count,
-        // and none at all next to what's left alone, so not a column of that is changed
+        // and none at all next to what's left alone, so not a column of that is changed. Gentler
+        // rocky hillsides are shaped too, and others have outcrops of rock in patches, see HILLS.
         let at = |x: usize, y: usize| ground[x.min(sx - 1) + y.min(sy - 1) * sx];
         let mut steep = vec![0.0f32; sx * sy];
+        let mut gentle = vec![0.0f32; sx * sy];
+        let outcrops = |x: usize, y: usize| {
+            let (xm, ym) = (((first[0] + x as i64) * step) as f32 / vpm, ((first[1] + y as i64) * step) as f32 / vpm);
+            let patch = smoothstep(0.08, 0.38, fbm(xm / OUTCROP_SIZE, ym / OUTCROP_SIZE, 2, settings.seed ^ 0x0c7c_0001));
+            // Fewer in the jungle, whose trees take the most room of all the lands already
+            if patch > 0.0 { patch * (1.0 - JUNGLE_FEWER * climate(settings, xm, ym).jungle) } else { 0.0 }
+        };
         for y in 2..sy - 2 {
             for x in 2..sx - 2 {
                 let across = (at(x + 2, y) - at(x - 2, y)).abs().max((at(x, y + 2) - at(x, y - 2)).abs()) / (4 * step) as f32;
+                let hill = smoothstep(OUTCROPS.0, OUTCROPS.1, across);
+                let outcrop = if hill > 0.0 { hill * outcrops(x, y) } else { 0.0 };
+                gentle[x + y * sx] = HILL_ROCK * smoothstep(HILLS.0, HILLS.1, across).max(outcrop);
                 steep[x + y * sx] = smoothstep(STEEP.0, STEEP.1, across);
             }
         }
@@ -169,6 +202,7 @@ impl Relief {
             for x in 0..sx {
                 if (y.saturating_sub(1)..(y + 2).min(sy)).any(|y| (x.saturating_sub(1)..(x + 2).min(sx)).any(|x| keep[x + y * sx])) {
                     rocky[x + y * sx] = 0.0;
+                    gentle[x + y * sx] = 0.0;
                 }
             }
         }
@@ -189,7 +223,7 @@ impl Relief {
                 floor[x + y * sx] = line[y] + ABOVE_WATER * vpm;
             }
         }
-        Relief { on: true, step, first, size, ground, rocky, floor, vpm, seed: settings.seed }
+        Relief { on: true, step, first, size, ground, rocky, gentle, floor, vpm, seed: settings.seed }
     }
 
     /// Where `x`, `y` in voxels of the whole landscape is between the points of the grid: the one
@@ -222,16 +256,18 @@ impl Relief {
             return Crag::default();
         }
         let (x, y) = (column.x as f32 + 0.5, column.y as f32 + 0.5);
-        let rocky = self.bilinear(&self.rocky, x, y);
+        let bare = matches!(column.top, STONE | ROCK);
+        let steep = self.bilinear(&self.rocky, x, y);
+        let rocky = steep.max(self.bilinear(&self.gentle, x, y));
         if rocky < 0.01 {
             return Crag::default();
         }
-        let bare = matches!(column.top, STONE | ROCK);
         // Where the top of the ground isn't bare rock, like the grass along a cliff's lip or at its
         // foot, the ground's left as it is, to walk on and for what grows there: rock only stands
-        // up out of it. Cutting back under it left curtains of it hanging on slopes.
-        let lip = if bare { f32::MAX } else { f32::MIN };
-        Crag { rocky, floor: self.bilinear(&self.floor, x, y), lip }
+        // up out of it. Cutting back under it left curtains of it hanging on slopes. Nor is it cut
+        // back away from the steeps, see HILLS.
+        let lip = if bare && steep >= 0.01 { f32::MAX } else { f32::MIN };
+        Crag { rocky, steep, floor: self.bilinear(&self.floor, x, y), lip }
     }
 
     /// For the 8 by 8 voxel columns from `lo` in voxels of the whole landscape, if any of them could
@@ -242,7 +278,12 @@ impl Relief {
         }
         let point = |v: i64, axis: usize| (v.div_euclid(self.step) - self.first[axis]).clamp(0, self.size[axis] as i64 - 1) as usize;
         let w = self.size[0];
-        let near = (point(lo[1], 1)..=point(lo[1] + 8, 1) + 1).any(|y| (point(lo[0], 0)..=point(lo[0] + 8, 0) + 1).any(|x| self.rocky[x.min(w - 1) + y.min(self.size[1] - 1) * w] > 0.0));
+        let near = (point(lo[1], 1)..=point(lo[1] + 8, 1) + 1).any(|y| {
+            (point(lo[0], 0)..=point(lo[0] + 8, 0) + 1).any(|x| {
+                let i = x.min(w - 1) + y.min(self.size[1] - 1) * w;
+                self.rocky[i] > 0.0 || self.gentle[i] > 0.0
+            })
+        });
         if !near {
             return None;
         }
@@ -256,7 +297,7 @@ impl Relief {
             }
         }
         let bump = BUMP * self.vpm + 1.0;
-        Some((low - bump, high + bump))
+        Some((low - bump, high + bump + LUMP * self.vpm))
     }
 
     /// How far the rock's pushed at the corners of the brick from `lo` in voxels of the whole
@@ -271,10 +312,12 @@ impl Relief {
             let p = [0, 1, 2].map(|i| (lo[i] as f32 + o[i]) / v);
             let swell = |seed: u32| noise3(p[0] / SWELL_SIZE, p[1] / SWELL_SIZE, p[2] * SWELL_FLAT / SWELL_SIZE, seed);
             let knob = |seed: u32| noise3(p[0] / KNOB_SIZE, p[1] / KNOB_SIZE, p[2] / KNOB_SIZE, seed);
+            // Lumps only ever swell up, so the land's never cut down under where it was by them
+            let lump = ((noise3(p[0] / LUMP_SIZE, p[1] / LUMP_SIZE, p[2] / LUMP_SIZE, s ^ 0xc4a6_0006) - 0.2) / 0.8).max(0.0);
             at[k] = [
                 (SWELL * swell(s ^ 0xc4a6_0001) + KNOB * knob(s ^ 0xc4a6_0002)) * v,
                 (SWELL * swell(s ^ 0xc4a6_0003) + KNOB * knob(s ^ 0xc4a6_0004)) * v,
-                BUMP * noise3(p[0] / BUMP_SIZE, p[1] / BUMP_SIZE, p[2] / BUMP_SIZE, s ^ 0xc4a6_0005) * v,
+                (BUMP * noise3(p[0] / BUMP_SIZE, p[1] / BUMP_SIZE, p[2] / BUMP_SIZE, s ^ 0xc4a6_0005) + LUMP * lump) * v,
             ];
         }
         Warp { at }
@@ -287,7 +330,8 @@ pub(super) struct Warp {
 }
 
 impl Warp {
-    /// At voxel `l` of the brick, read between the 27 points it's worked out at
+    /// At voxel `l` of the brick, read between the 27 points it's worked out at; up to 8, the first
+    /// of the next brick
     pub(super) fn at(&self, l: [usize; 3]) -> [f32; 3] {
         let c = l.map(|v| (v / 4).min(1));
         let t = [0, 1, 2].map(|i| (l[i] - c[i] * 4) as f32 / 4.0);
@@ -322,12 +366,32 @@ pub(super) fn shaped(relief: &Relief, warp: &Warp, column: &Column, crag: Crag, 
     Some(((z as f32) <= top).then_some(top.floor() as i32))
 }
 
+/// How steep the top of the shaped rock is over voxel `l` of its brick in `column`, in voxels up a
+/// voxel across, worked out as shaped() works out how high it is, for telling the tops of ledges,
+/// knolls and crags from the faces of the rock, see LEDGE
+pub(super) fn steepness(relief: &Relief, warp: &Warp, column: &Column, crag: Crag, l: [usize; 3]) -> f32 {
+    let r = crag.rocky;
+    let (x, y) = (column.x as f32 + 0.5, column.y as f32 + 0.5);
+    // A voxel on each way, which the warp of the brick still reaches, as it's worked out to its far
+    // side, see Warp::at()
+    let top = |dx: usize, dy: usize| {
+        let [wx, wy, bump] = warp.at([l[0] + dx, l[1] + dy, l[2]]);
+        let (x, y) = (x + dx as f32, y + dy as f32);
+        let g = relief.ground_at(x, y);
+        g + (relief.ground_at(x + wx * r, y + wy * r) - g) * r + bump * r
+    };
+    let here = top(0, 0);
+    (top(1, 0) - here).abs().max((top(0, 1) - here).abs())
+}
+
 /// Ravines' walls are pushed about this much less than the steeps of the land, and not at all up to
 /// CANYON_CLEAR meters over their floors, fully from CANYON_FULL up, so the way along the bottom and
 /// down into them stays as it was
 const CANYON: f32 = 0.8;
 const CANYON_CLEAR: f32 = 2.2;
 const CANYON_FULL: f32 = 4.5;
+/// And at most this much of the cut's half width, see crag_point()
+const CANYON_ROOM: f32 = 0.3;
 
 /// Where `p`, voxel `l` of its brick, is looked for in `shape`, a ravine's cut pushed about by
 /// `warp`, see Shape::cragged()
@@ -337,7 +401,10 @@ pub(super) fn crag_point(shape: &Shape, p: Vec3, warp: &Warp, l: [usize; 3], vpm
         return p;
     }
     let [wx, wy, _] = warp.at(l);
-    let k = lift * CANYON / vpm;
+    // No further out than a fraction of the cut's own half width, so a narrow ravine isn't nearly
+    // shut over its floor, which then had too little of the sky's light down there
+    let room = shape.flat.as_ref().map_or(1.0, |(_, half)| (CANYON_ROOM * half[1] / (CANYON * REACH)).min(1.0));
+    let k = lift * CANYON * room / vpm;
     [p[0] + wx * k, p[1] + wy * k, p[2]]
 }
 
@@ -386,7 +453,7 @@ mod tests {
 
     #[test]
     fn the_rock_is_pushed_the_same_either_side_of_where_bricks_meet() {
-        let relief = Relief { on: true, step: 4, first: [0; 2], size: [0; 2], ground: Vec::new(), rocky: Vec::new(), floor: Vec::new(), vpm: 16.0, seed: 7 };
+        let relief = Relief { on: true, step: 4, first: [0; 2], size: [0; 2], ground: Vec::new(), rocky: Vec::new(), gentle: Vec::new(), floor: Vec::new(), vpm: 16.0, seed: 7 };
         for lo in [[0i64, 0, 640], [-8, 24, 1000], [1000, -2000, 8]] {
             let here = relief.warp(lo);
             let east = relief.warp([lo[0] + 8, lo[1], lo[2]]);
@@ -400,11 +467,13 @@ mod tests {
                     assert_eq!(here.at[a + b * 3 + 18], above.at[a + b * 3]);
                 }
             }
-            // And it's never pushed further than it may reach
+            // And it's never pushed further than it may reach, nor further down than the bumps go
             for l in 0..512 {
                 let w = here.at([l % 8, l / 8 % 8, l / 64]);
-                assert!(w[0].abs() <= REACH * 16.0 && w[1].abs() <= REACH * 16.0 && w[2].abs() <= BUMP * 16.0);
+                assert!(w[0].abs() <= REACH * 16.0 && w[1].abs() <= REACH * 16.0 && w[2] >= -BUMP * 16.0 && w[2] <= (BUMP + LUMP) * 16.0);
             }
+            // Reading on to the first voxel of the next brick gives what that brick has there
+            assert_eq!(here.at([8, 3, 5]), east.at([0, 3, 5]));
         }
     }
 
@@ -437,6 +506,7 @@ mod tests {
                 if r.is_finite() || heights.road_at(gx, gy).is_some() {
                     wet += 1;
                     assert_eq!(relief.rocky[i], 0.0, "shaped at {gx}, {gy} under a river or a road");
+                    assert_eq!(relief.gentle[i], 0.0, "shaped at {gx}, {gy} under a river or a road");
                     assert!(relief.floor[i] >= r * 16.0 + ABOVE_WATER * 16.0 - 0.01);
                 }
                 if relief.rocky[i] > 0.5 {
@@ -447,6 +517,103 @@ mod tests {
         }
         assert!(wet > 0, "no river nor road to keep clear of");
         assert!(shaped > 500, "only {shaped} points of rock shaped on the cliff");
+    }
+
+    #[test]
+    fn gentler_rocky_hillsides_are_shaped_and_others_have_outcrops_in_patches() {
+        let (terrain, heights) = cliff();
+        let relief = Relief::new(&terrain, &heights);
+        let [sx, sy] = relief.size;
+        let at = |x: usize, y: usize| relief.ground[x + y * sx];
+        let (mut hills, mut gentler, mut outcrops) = (0, 0, 0);
+        for y in 3..sy - 3 {
+            for x in 3..sx - 3 {
+                let across = (at(x + 2, y) - at(x - 2, y)).abs().max((at(x, y + 2) - at(x, y - 2)).abs()) / (4 * relief.step) as f32;
+                let i = x + y * sx;
+                // Left alone by what's kept clear, see Relief::new()
+                if relief.gentle[i] == 0.0 && relief.rocky[i] == 0.0 {
+                    continue;
+                }
+                if (1.25..1.45).contains(&across) {
+                    hills += 1;
+                    assert!(relief.gentle[i] > 0.3, "rock barely shaped at a slope of {across}");
+                }
+                if (0.85..1.0).contains(&across) {
+                    gentler += 1;
+                    if relief.gentle[i] > 0.3 {
+                        outcrops += 1;
+                    }
+                }
+            }
+        }
+        assert!(hills > 100 && gentler > 100, "only {hills} and {gentler} points of gentler hillside");
+        // Outcrops on some of the gentlest, not all
+        assert!(outcrops * 20 > gentler && outcrops * 20 < gentler * 19, "{outcrops} of {gentler} points of hillside with outcrops");
+    }
+
+    #[test]
+    fn no_grass_grows_up_through_rock_standing_out_of_the_ground() {
+        let settings = TerrainSettings { width_m: 32, height_m: 64, voxels_per_meter: 16, seed: 1, grass_tufts: false };
+        let (_, world) = generate_area(&settings, [-272 * 16, 152 * 16], [32 * 16, 32 * 16], &RiverCache::default());
+        let grass = world.grass.as_ref().unwrap();
+        let sx = world.size[0] as usize;
+        let growing = grass.iter().filter(|&&g| g >> 16 != 0).count();
+        assert!(growing > 1000, "only {growing} columns of grass");
+        for (j, &g) in grass.iter().enumerate() {
+            if g >> 16 != 0 {
+                let over = (g & 0xFFFF) as i64 / 4;
+                assert!(is_passable(world.material_at((j % sx) as i64, (j / sx) as i64, over)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_ravines_walls_stand_out_into_it_by_no_more_than_a_share_of_its_width() {
+        let relief = Relief { on: true, step: 4, first: [0; 2], size: [0; 2], ground: Vec::new(), rocky: Vec::new(), gentle: Vec::new(), floor: Vec::new(), vpm: 16.0, seed: 3 };
+        for width in [2.0f32, 4.0, 8.0, 20.0] {
+            let floor = 30.0;
+            let shape = Shape::slab([10.0, 10.0, floor + 6.0], [1.0, 0.0, 0.0], 3.0, width, 12.0).floored(floor).cragged();
+            let mut most = 0.0f32;
+            for k in 0..40i64 {
+                let lo = [k * 24, -k * 8, (floor * 16.0) as i64 + 64 + k];
+                let warp = relief.warp(lo);
+                for l in 0..512 {
+                    let l = [l % 8, l / 8 % 8, l / 64];
+                    let p = [0, 1, 2].map(|i| (lo[i] as f32 + l[i] as f32 + 0.5) / 16.0);
+                    let q = crag_point(&shape, p, &warp, l, 16.0);
+                    // Each way across
+                    most = most.max((q[0] - p[0]).abs().max((q[1] - p[1]).abs()));
+                }
+            }
+            assert!(most <= CANYON_ROOM * width * 0.5 + 1e-4 && most <= CANYON * REACH + 1e-4, "{width} m wide: pushed {most} m");
+            assert!(most > 0.0);
+        }
+    }
+
+    #[test]
+    fn ledges_gather_snow_or_grass_moss_and_earth_and_never_in_the_desert() {
+        let (terrain, _) = cliff();
+        let column = |x: i64, ledge: u8| Column { x, y: 3 * x, ledge, moss: 0.3, ..Column::default() };
+        let mut seen = [0usize; 4];
+        for x in 0..4000 {
+            assert_eq!(terrain.ledge(&column(x, SNOW), 0), Some(SNOW));
+            assert_eq!(terrain.ledge(&column(x, AIR), 0), None);
+            assert_eq!(terrain.ledge(&column(x, JUNGLE_GRASS), 2), None);
+            let top = terrain.ledge(&column(x, JUNGLE_GRASS), 0);
+            let under = terrain.ledge(&column(x, JUNGLE_GRASS), 1);
+            // Earth under whatever grows, and nothing under bare rock
+            assert_eq!(under.is_some(), top.is_some());
+            assert!(under.is_none_or(|m| m == DIRT));
+            seen[match top {
+                None => 0,
+                Some(DIRT) => 1,
+                Some(MOSS) => 2,
+                Some(JUNGLE_GRASS) => 3,
+                Some(m) => panic!("{m} on a ledge"),
+            }] += 1;
+        }
+        // Mostly green, some earth, and some bare
+        assert!(seen.iter().all(|&n| n > 100) && seen[2] + seen[3] > 2000, "bare, earth, moss, grass: {seen:?}");
     }
 
     #[test]

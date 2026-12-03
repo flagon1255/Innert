@@ -1648,6 +1648,33 @@ pub fn generate_terrain(settings: &TerrainSettings, origin: [i64; 2], rivers: &R
     generate_area(settings, origin, [size[0], size[1]], rivers)
 }
 
+/// No grass made of triangles where shaped rock stands up out of the grass over the ground, see
+/// crags.rs, which the blades poked up through in stripes
+fn no_grass_through_rock(world: &World, grass: &mut [u32]) {
+    if !crags::carved() {
+        return;
+    }
+    let sx = world.size[0] as usize;
+    let rows = (world.size[1] as usize).div_ceil(threads()).max(1) * sx;
+    thread::scope(|s| {
+        for (band, chunk) in grass.chunks_mut(rows).enumerate() {
+            s.spawn(move || {
+                for (i, value) in chunk.iter_mut().enumerate() {
+                    if *value >> 16 == 0 {
+                        continue;
+                    }
+                    let j = band * rows + i;
+                    // Its height is that of the top of the ground plus a voxel, in quarter voxels
+                    let over = (*value & 0xFFFF) as i64 / 4;
+                    if !is_passable(world.material_at((j % sx) as i64, (j / sx) as i64, over)) {
+                        *value = 0;
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Generates the rectangle of the endless landscape `size` voxel columns across whose corner is at
 /// `origin`, as tall as the settings say, the same way generate_terrain() does a whole piece of it.
 /// Everything in it only depends on where it is in the whole landscape, so a rectangle built in one
@@ -1670,7 +1697,8 @@ pub fn generate_area(settings: &TerrainSettings, origin: [i64; 2], size: [u32; 2
     let mut world = terrain.build_from(&heights, 0, settings.size()[2]);
     let built = start.elapsed();
     step(4);
-    let (grass, mut water) = terrain.grass_and_water(&heights);
+    let (mut grass, mut water) = terrain.grass_and_water(&heights);
+    no_grass_through_rock(&world, &mut grass);
     world.grass = Some(grass);
     terrain.raise_water_ground(&world, &mut water);
     world.water = Some(water);
@@ -2693,6 +2721,9 @@ struct Column {
     // voxels, and how likely moss is to grow on it
     strata: i32,
     moss: f32,
+    // What gathers on the tops of ledges of shaped rock, see Terrain::ledge(): grass, moss and
+    // earth (JUNGLE_GRASS), snow, or nothing (AIR)
+    ledge: u8,
     // Sandstone rather than rock, in the deserts
     desert: bool,
     // What the tuft or stem growing here is made of
@@ -4782,6 +4813,15 @@ impl Terrain {
         // None in the desert, nor under the snow
         let bare = desert || snowy || h >= snow_line + snow_jitter || land == Land::Dragon;
         let moss = smoothstep(0.0, 0.5, fbm(xm / 3.0, ym / 3.0, 2, self.settings.seed.wrapping_add(24))) * if bare { 0.0 } else { 0.6 };
+        // Snow on the ledges where it lies, nothing in the desert nor the Cinder Crown, green and
+        // earth elsewhere
+        let ledge = if desert || land == Land::Dragon {
+            AIR
+        } else if snowy || land == Land::Ice || h >= snow_line + snow_jitter {
+            SNOW
+        } else {
+            JUNGLE_GRASS
+        };
 
         Column {
             height: h,
@@ -4790,6 +4830,7 @@ impl Terrain {
             water_top,
             strata,
             moss,
+            ledge,
             desert,
             x: gx,
             y: gy,
@@ -4832,7 +4873,11 @@ impl Terrain {
         if depth <= 1 && column.top == STONE && column.moss > 0.22 {
             return if depth == 0 && unit(h >> 16) < 0.5 { JUNGLE_GRASS } else { MOSS };
         }
-        if unit(h) < column.moss * 0.5 {
+        // Flecks of moss in it, but with the rock shaped only within a couple of meters of the open
+        // air, not down where no light reaches, as on the floors of the hollows at the bottoms of
+        // ravines, which they speckled dark
+        let lit = !shaped || depth < (2.0 * self.settings.voxels_per_meter as f32) as i32;
+        if lit && unit(h) < column.moss * 0.5 {
             return MOSS;
         }
         let pick = hash3(layer as u32, self.settings.seed, 0x57a7a) % 6;
@@ -4877,6 +4922,31 @@ impl Terrain {
         match pick {
             0..=2 => STONE,
             _ => ROCK,
+        }
+    }
+
+    /// What's gathered `depth` voxels down from the top of a ledge, knoll or crag of shaped rock that's
+    /// about flat, see crags::LEDGE: snow where it lies, else in patches a few meters across grass
+    /// and moss over a voxel of earth, bare earth, or the rock itself (None)
+    fn ledge(&self, column: &Column, depth: i32) -> Option<u8> {
+        if depth > 1 || column.ledge == AIR {
+            return None;
+        }
+        if column.ledge == SNOW {
+            return Some(SNOW);
+        }
+        let vpm = self.settings.voxels_per_meter as f32;
+        let (xm, ym) = (column.x as f32 / vpm, column.y as f32 / vpm);
+        let h = hash3(column.x as u32, column.y as u32, self.settings.seed ^ 0x1ed9e);
+        let patch = fbm(xm / 2.5, ym / 2.5, 2, self.settings.seed.wrapping_add(26)) + (unit(h) - 0.5) * 0.12;
+        if patch < -0.32 {
+            None
+        } else if depth == 1 || patch < -0.12 {
+            Some(DIRT)
+        } else if unit(h >> 8) < 0.3 + 0.4 * column.moss {
+            Some(MOSS)
+        } else {
+            Some(JUNGLE_GRASS)
         }
     }
 
@@ -5017,19 +5087,22 @@ impl Terrain {
                         let column = &columns[c];
                         match warp.as_ref().and_then(|w| crags::shaped(relief, w, column, crag[c], [lx, ly, lz], z)) {
                             Some(Some(top)) => {
-                                // Rock, even where it stands up out of grass or is cut back under it
+                                // Rock, even where it stands up out of grass or is cut back under it,
+                                // and on the tops of its ledges and knolls what gathers there
                                 let bare = matches!(column.top, STONE | ROCK);
                                 let rock = Column { height: top, top: if bare { column.top } else { STONE }, below: if bare { column.below } else { STONE }, ..*column };
-                                materials[i] = self.material(&rock, z, dirt_depth);
+                                let flat = top - z <= 1 && warp.as_ref().is_some_and(|w| crags::steepness(relief, w, column, crag[c], [lx, ly, lz]) < crags::LEDGE);
+                                let ledge = if flat { self.ledge(column, top - z) } else { None };
+                                materials[i] = ledge.unwrap_or_else(|| self.material(&rock, z, dirt_depth));
                                 ground_at[i] = true;
                             }
                             // Cut away, and the tufts and flowers over it gone too where the rock
                             // could have come up through them
-                            Some(None) => materials[i] = if z <= column.height || crag[c].rocky > 0.3 { AIR } else { self.material(column, z, dirt_depth) },
+                            Some(None) => materials[i] = if z <= column.height || crag[c].steep > 0.3 { AIR } else { self.material(column, z, dirt_depth) },
                             None => {
                                 // Near the steeps, rock right up under the grass or the snow, so where
                                 // the rock beside it is cut back it shows rock rather than earth
-                                let under = crag[c].rocky > 0.0 && z < column.height && !matches!(column.top, STONE | ROCK);
+                                let under = crag[c].steep > 0.0 && z < column.height && !matches!(column.top, STONE | ROCK);
                                 materials[i] = if under { self.material(&Column { top: STONE, below: STONE, ..*column }, z, dirt_depth) } else { self.material(column, z, dirt_depth) };
                                 ground_at[i] = z <= column.height;
                             }
