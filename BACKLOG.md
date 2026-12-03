@@ -61,8 +61,9 @@ Waiting for go (2026-11-29, "To backlog"):
     tool so a new player can still begin, and that felling trees still works.
 
 27. **Rock shapes and colour like the reference** (2026-12-03, "would we need to change the graphics
-    pipeline completely for that exact graphic", then "Ok"). PROTOTYPE RUNNING in `rockshapes`
-    (from `finedetail`): rock carved in 3D (boulders, overhangs, lumps instead of stripes and
+    pipeline completely for that exact graphic", then "Ok"). PROTOTYPE DONE (2026-12-03) and folded into
+    `finedetail` (merge 0c3a4e67, 503 tests pass); not in AVI. Rock shapes and colour cost under
+    0.1 ms a frame, worldgen 10–30% slower, 6–8% more bricks; old saves' rock moves. What it does: rock carved in 3D (boulders, overhangs, lumps instead of stripes and
     terraces) and rock colour flowing across many voxels instead of one shade per block. Still 16
     voxels per metre; frame times, worldgen time and memory measured; side-by-sides with the
     reference. All of it stays on the `finedetail` branch, not AVI ("Just on another branch tho, on
