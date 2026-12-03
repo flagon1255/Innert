@@ -514,7 +514,7 @@ impl Combat {
         let mut t = solid_along(arena.world, from, far).unwrap_or(1.0);
         let mut who = None;
         for (i, animal) in arena.animals.iter().enumerate().filter(|(_, a)| a.health > 0.0 && !a.look.is_pet()) {
-            if let Some(hit) = sphere_hit(from, far, animal.center(vpm as u32), animal.body().1 * vpm)
+            if let Some((hit, _)) = animal.struck_along(from, far, 0.0, vpm)
                 && hit < t
             {
                 t = hit;

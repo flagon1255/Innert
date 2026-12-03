@@ -2391,6 +2391,20 @@ fn ichor(look: Look) -> (usize, Option<u8>) {
     }
 }
 
+/// How much further out from what a creature's drawn as an arrow, a bolt or a ball strikes it, and
+/// a spell, in meters, for how thick they are, see animals::hitbox
+const SHOT_PAD: f64 = 0.08;
+const SPELL_PAD: f64 = 0.2;
+/// How much further a beam strikes, and a whip's crack, in meters
+const BEAM_PAD: f64 = 0.1;
+
+/// How near a blow in hand lands on what's right up against the player, in meters, whichever way
+/// it's swung
+const CLOSE_BLOW: f64 = 0.5;
+
+/// How far round itself a weapon thrown spinning strikes what it passes, in meters
+const THROWN_REACH: f64 = 1.1;
+
 /// How far from `a` to `b`, 0-1, the line first comes within `radius` of `center`
 fn sphere_hit(a: Vector3<f64>, b: Vector3<f64>, center: Vector3<f64>, radius: f64) -> Option<f64> {
     let d = b - a;
@@ -6776,7 +6790,7 @@ impl Combat {
         let mut end = 1.0;
         let mut hit = None;
         for (i, a) in arena.animals.iter().enumerate().filter(|(_, a)| a.health > 0.0 && !a.look.is_pet()) {
-            if let Some(t) = sphere_hit(from, to, a.center(vpm as u32), a.body().1 * vpm).filter(|&t| t < end) {
+            if let Some((t, _)) = a.struck_along(from, to, BEAM_PAD * vpm, vpm).filter(|&(t, _)| t < end) {
                 end = t;
                 hit = Some(i);
             }
@@ -6872,7 +6886,7 @@ impl Combat {
         let mut target = self.aim(arena);
         let range = weapon.profile.stat("range").max(6.0);
         let spot = self.spot_from(arena, target, range);
-        let on_animal = arena.animals.iter().any(|a| a.health > 0.0 && (a.center(vpm as u32) - target).norm() < (a.body().1 + 0.3) * vpm);
+        let on_animal = arena.animals.iter().any(|a| a.health > 0.0 && a.within(target, 0.3 * vpm, vpm));
         if (target - from).norm() > range * vpm || (!on_animal && (spot - target).norm() > 0.6 * vpm) {
             target = spot;
         }
@@ -8411,7 +8425,7 @@ impl Combat {
                     let mut end = solid_along(arena.world, from, to).unwrap_or(1.0);
                     let mut struck = None;
                     for (i, a) in arena.animals.iter().enumerate().filter(|(_, a)| a.health > 0.0 && !a.look.is_pet()) {
-                        if let Some(t) = sphere_hit(from, to, a.center(vpm as u32), a.body().1 * vpm).filter(|&t| t < end) {
+                        if let Some((t, _)) = a.struck_along(from, to, BEAM_PAD * vpm, vpm).filter(|&(t, _)| t < end) {
                             end = t;
                             struck = Some(i);
                         }
@@ -8549,13 +8563,13 @@ impl Combat {
             let caught: Vec<usize> = (0..arena.animals.len())
                 .filter(|&i| {
                     let a = &arena.animals[i];
-                    a.health > 0.0 && !a.look.is_pet() && !t.hit.contains(&a.id) && (a.center(vpm as u32) - t.position).norm() < (1.3 + a.body().1) * vpm
+                    a.health > 0.0 && !a.look.is_pet() && !t.hit.contains(&a.id) && a.within(t.position, THROWN_REACH * vpm, vpm)
                 })
                 .collect();
             let profile = t.profile.clone();
             for i in caught {
                 t.hit.push(arena.animals[i].id);
-                let at = arena.animals[i].center(vpm as u32);
+                let at = arena.animals[i].hull(vpm).nearest(t.position).map_or_else(|| arena.animals[i].center(vpm as u32), |(at, ..)| at);
                 self.element_hit(at, profile.element, 1.2);
                 self.sparks(at, 6, 3.0, Element::look(None), 0.8, 0.3);
                 self.cues.push(Cue::at(Sound::Hit, at, 0.8));
@@ -11767,8 +11781,7 @@ impl Combat {
         let far = view.eye + forward * AIM_RANGE * view.vpm;
         let mut t = solid_along(arena.world, view.eye, far).unwrap_or(1.0);
         for animal in arena.animals.iter().filter(|a| a.health > 0.0) {
-            let radius = animal.body().1 * view.vpm;
-            if let Some(hit) = sphere_hit(view.eye, far, animal.center(view.vpm as u32), radius) {
+            if let Some((hit, _)) = animal.struck_along(view.eye, far, 0.0, view.vpm) {
                 t = t.min(hit);
             }
         }
@@ -11813,16 +11826,21 @@ impl Combat {
             (profile.cone + if heavy { 0.15 } else { 0.0 }).min(0.95)
         };
         let forward = view.forward();
+        // Each struck where it's drawn nearest the line of the swing, see animals::hitbox
+        let mut landing = Vec::new();
         let mut targets: Vec<(f64, usize)> = arena
             .animals
             .iter()
             .enumerate()
             .filter(|(_, a)| a.health > 0.0 && !a.look.is_pet())
             .filter_map(|(i, a)| {
-                let to = a.center(vpm as u32) - view.eye;
-                let body = a.body().1 * vpm;
-                let d = to.norm();
-                (d < reach + body && (to.dot(&forward) > cone * d || d < body * 1.5)).then_some((d, i))
+                let (at, d, _, _) = a.hull(vpm).swung_at(view.eye, forward, reach)?;
+                let to = at - view.eye;
+                let hit = d < reach && (to.dot(&forward) > cone * d || d < CLOSE_BLOW * vpm);
+                hit.then(|| {
+                    landing.push((i, at));
+                    (d, i)
+                })
             })
             .collect();
         targets.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -11845,8 +11863,7 @@ impl Combat {
             let crit = self.roll_crit(profile);
             any_crit |= crit;
             let damage = base * if crit { profile.stat("critDamage") } else { 1.0 };
-            let center = arena.animals[i].center(vpm as u32);
-            let at = center + (view.eye - center).normalize() * arena.animals[i].body().1 * vpm;
+            let at = landing.iter().find(|&&(j, _)| j == i).map_or_else(|| arena.animals[i].center(vpm as u32), |&(_, at)| at);
             if k == 0 {
                 self.cues.push(Cue::at(Sound::Hit, at, if heavy || finisher { 1.0 } else { 0.8 }).pitched(thud));
             }
@@ -12024,28 +12041,35 @@ impl Combat {
         let tip = self.lash.as_ref().map_or_else(|| view.eye + view.rotation * Vector3::new(0.12, 1.5, -0.15) * vpm, Lash::tip);
         // How far out from the line it cracks along it still hits, a little near and more further on
         let spread = (1.0 - profile.cone * profile.cone).max(0.0).sqrt() / profile.cone.max(0.1);
+        // Each struck where it's drawn nearest the line the lash cracks along, see animals::hitbox
+        let mut landing = Vec::new();
         let mut hits: Vec<(f64, usize)> = arena
             .animals
             .iter()
             .enumerate()
             .filter(|(_, a)| a.health > 0.0 && !a.look.is_pet())
             .filter_map(|(i, a)| {
-                let to = a.center(vpm as u32) - view.eye;
-                let body = a.body().1 * vpm;
-                let d = to.norm();
+                let (at, d, off, _) = a.hull(vpm).swung_at(view.eye, forward, reach)?;
+                let to = at - view.eye;
                 let ahead = to.dot(&forward);
                 let inside = if circle {
                     true
                 } else if fan {
-                    ahead > LASH_FAN_CONE * d || d < body * 1.5
+                    ahead > LASH_FAN_CONE * d || d < CLOSE_BLOW * vpm
                 } else {
-                    ahead > 0.0 && (to - forward * ahead).norm() < 0.3 * vpm + ahead * spread + body
+                    ahead > 0.0 && off < 0.3 * vpm + ahead * spread
                 };
-                (d < reach + body && inside).then_some((d, i))
+                (d < reach && inside).then(|| {
+                    landing.push((i, at));
+                    (d, i)
+                })
             })
             .collect();
         // It reaches far, but not through walls
-        hits.retain(|&(_, i)| solid_along(arena.world, view.eye, arena.animals[i].center(vpm as u32)).is_none_or(|t| t > 0.85));
+        hits.retain(|&(_, i)| {
+            let at = landing.iter().find(|&&(j, _)| j == i).map_or(view.eye, |&(_, at)| at);
+            solid_along(arena.world, view.eye, at).is_none_or(|t| t > 0.85)
+        });
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         let most = if snare || grade < LASH_LINE {
             1
@@ -12055,13 +12079,15 @@ impl Combat {
             profile.targets + heavy as usize + finisher as usize
         };
         hits.truncate(most);
+        let landed = |i: usize| landing.iter().find(|&&(j, _)| j == i).map_or_else(|| arena.animals[i].center(vpm as u32), |&(_, at)| at);
         // Where it cracks: at what it caught along the line, or out at full stretch
         let stretch = view.eye + forward * reach;
         let stretch = solid_along(arena.world, view.eye, stretch).map_or(stretch, |t| view.eye + forward * reach * t);
         let end = match hits.last() {
-            Some(&(_, i)) if !fan && !circle => arena.animals[i].center(vpm as u32),
+            Some(&(_, i)) if !fan && !circle => landed(i),
             _ => stretch,
         };
+        let landed: Vec<Vector3<f64>> = hits.iter().map(|&(_, i)| landed(i)).collect();
 
         let spreading = if fan || circle { LASH_SPREAD_POWER } else { 1.0 };
         // A swing made longer, coiled back by a heavy whip or twirled by a rare one, cracks as
@@ -12078,7 +12104,7 @@ impl Combat {
             let at_tip = !circle && d > reach * (1.0 - LASH_TIP_REACH);
             let damage = base * if at_tip { LASH_TIP } else { 1.0 } * if crit { profile.stat("critDamage") } else { 1.0 };
             let center = arena.animals[i].center(vpm as u32);
-            let at = center + (view.eye - center).normalize() * arena.animals[i].body().1 * vpm;
+            let at = landed[k];
             if k == 0 {
                 // A flail's iron head landing a deeper thud than a whip's lash
                 self.cues.push(Cue::at(Sound::Hit, at, if heavy || finisher { 0.9 } else { 0.7 }).pitched(if flail { 0.9 } else { 1.2 }));
@@ -12662,17 +12688,19 @@ impl Combat {
                     p.sinking = None;
                 }
             }
-            // Animals it passes through on the way, nearest first
-            let mut hits: Vec<(f64, usize)> = arena
+            // Animals it passes through on the way, nearest first, struck where they're drawn, and
+            // whether on the head, see animals::hitbox
+            let pad = if p.arrow { SHOT_PAD } else { SPELL_PAD } * vpm;
+            let mut hits: Vec<(f64, usize, bool)> = arena
                 .animals
                 .iter()
                 .enumerate()
                 .filter(|(_, a)| a.health > 0.0 && !a.look.is_pet() && !p.hit.contains(&a.id))
-                .filter_map(|(i, a)| sphere_hit(start, end, a.center(vpm as u32), a.body().1 * vpm * 1.1).map(|t| (t, i)))
-                .filter(|&(t, _)| t < wall)
+                .filter_map(|(i, a)| a.struck_along(start, end, pad, vpm).map(|(t, head)| (t, i, head)))
+                .filter(|&(t, _, _)| t < wall)
                 .collect();
             hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (t, i) in hits {
+            for (t, i, _) in hits {
                 let at = start + (end - start) * t;
                 // A special attack's shot goes off on what it strikes, doing nothing of itself
                 if let Trick::Carry { .. } = p.trick {
@@ -15263,7 +15291,7 @@ impl Combat {
         let far = view.eye + view.forward() * reach;
         let mut t = solid_along(arena.world, view.eye, far).unwrap_or(1.0);
         for a in arena.animals.iter().filter(|a| a.health > 0.0 && !a.look.is_pet()) {
-            if let Some(hit) = sphere_hit(view.eye, far, a.center(view.vpm as u32), a.body().1 * view.vpm) {
+            if let Some((hit, _)) = a.struck_along(view.eye, far, BEAM_PAD * view.vpm, view.vpm) {
                 t = t.min(hit);
             }
         }

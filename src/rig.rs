@@ -21,6 +21,7 @@ use std::sync::OnceLock;
 use bytemuck::Pod;
 use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
 
+use crate::animals::hitbox::{self, Capsule};
 use crate::animals::{self, Animal, AnimalInstance, Look, MODEL_RES, MOVING, Model, Part};
 use crate::bosses::{Carry, Move};
 use crate::worldgen::material::AIR;
@@ -651,6 +652,66 @@ fn pieces(look: Look) -> Vec<Vec<Part>> {
         Family::Drifter => drifter::pieces(look),
         Family::Warden => wardens::pieces(look),
     }
+}
+
+/// The pieces of `look` that are its head, where a shot or a blow lands as a headshot, see
+/// animals::hitbox: a biped's head and jaw, a beast's head, antlers and all, the front of a
+/// crawler's body, which its eyes and fangs or pincers are on, and what's a face to what floats,
+/// the Aeolith's mask and the heart under the Stormbell's bell
+fn head_pieces(look: Look) -> &'static [usize] {
+    match family(look) {
+        Family::Golem | Family::Knight | Family::Giant | Family::Caster | Family::Treant | Family::Warden => &[biped::HEAD, biped::JAW],
+        Family::Beast => &[2],
+        Family::Crawler => &[0],
+        Family::Drifter => &[1],
+    }
+}
+
+/// The pieces of `look` that aren't it, which a shot or a blow passes by: what's in a biped's
+/// right hand, the duelist's parrying dagger in its left, a boulder a golem or a giant lifts, the
+/// rings of bone spikes a knight calls up out of the ground, and the wind under the Aeolith
+fn held_pieces(look: Look) -> &'static [usize] {
+    match (family(look), look) {
+        (Family::Warden, Look::WinterglassDuelist) | (Family::Giant, _) => &[biped::TOOL, biped::EXTRA],
+        (Family::Knight, _) => &[biped::TOOL, biped::EXTRA, biped::EXTRA + 1, biped::EXTRA + 2],
+        (Family::Golem, _) => &[biped::TOOL, biped::EXTRA + 5],
+        (Family::Caster | Family::Treant | Family::Warden, _) => &[biped::TOOL],
+        // The wind winding down under the Aeolith
+        (Family::Drifter, Look::Aeolith) => &[13],
+        _ => &[],
+    }
+}
+
+/// What a shot or a blow can strike on each piece of jointed boss `look`, about its joint at its
+/// size, in meters, in the order of its pieces: nothing for what it holds or hasn't got, see
+/// animals::hitbox
+pub(crate) fn hit_pieces(look: Look) -> &'static [Vec<Capsule>] {
+    static MADE: OnceLock<Vec<Vec<Vec<Capsule>>>> = OnceLock::new();
+    let made = MADE.get_or_init(|| {
+        KINDS
+            .iter()
+            .map(|&look| {
+                let s = look.scale();
+                let (heads, held) = (head_pieces(look), held_pieces(look));
+                pieces(look)
+                    .iter()
+                    .enumerate()
+                    .map(|(p, parts)| {
+                        let scaled: Vec<Part> = parts.iter().map(|part| part.scaled(s)).collect();
+                        if held.contains(&p) { Vec::new() } else { hitbox::fit_parts(&scaled, heads.contains(&p)) }
+                    })
+                    .collect()
+            })
+            .collect()
+    });
+    kind(look).map_or(&[], |k| &made[k])
+}
+
+/// The shapes of each of jointed boss `look`'s pieces, about its joint, at its build's size, for
+/// tests
+#[cfg(test)]
+pub(crate) fn piece_parts(look: Look) -> Vec<Vec<Part>> {
+    pieces(look)
 }
 
 /// Turns shapes about a joint, in meters, into a model at `res` voxels per meter just big enough
