@@ -90,22 +90,22 @@ impl Res {
 
     fn info(self) -> (&'static str, [u8; 3], &'static str, &'static str) {
         match self {
-            Res::Wood => ("Wood", [170, 115, 60], "walls · floors · doors · fire", "hold G at any tree"),
-            Res::Stone => ("Stone", [160, 160, 155], "strong walls · fireplaces", "hold G at grey rock, or dig down to it"),
-            Res::Clay => ("Clay", [200, 115, 75], "brick walls · lanterns", "hold G at the reddish banks of rivers and lakes"),
+            Res::Wood => ("Wood", [170, 115, 60], "walls · floors · doors · fire", "swing an axe at any tree"),
+            Res::Stone => ("Stone", [160, 160, 155], "strong walls · fireplaces", "swing a pickaxe at grey rock, or dig down to it"),
+            Res::Clay => ("Clay", [200, 115, 75], "brick walls · lanterns", "swing a shovel at the reddish banks of rivers and lakes"),
             Res::Birch => ("Birch", [222, 200, 150], "pale plank walls", "fell a white birch"),
             Res::Pine => ("Pine", [190, 120, 70], "red plank walls", "fell a pine"),
             Res::Darkwood => ("Dark oak", [110, 70, 42], "dark plank walls", "fell a dark-barked tree"),
             Res::Palm => ("Palm", [205, 165, 110], "palm plank walls", "fell a palm"),
             Res::Sand => ("Sand", [222, 196, 138], "glass, at a furnace", "dig a beach or the desert with a shovel"),
-            Res::Sandstone => ("Sandstone", [224, 170, 112], "sandstone walls", "break desert rock"),
+            Res::Sandstone => ("Sandstone", [224, 170, 112], "sandstone walls", "break desert rock with a mason's hammer"),
             Res::Marble => ("Marble", [236, 234, 228], "marble walls · pillars", "high mountain rock, or the Rimelands; a copper hammer or better"),
-            Res::Slate => ("Slate", [90, 98, 112], "slate roofs", "the dark bands in rock"),
+            Res::Slate => ("Slate", [90, 98, 112], "slate roofs", "the dark bands in rock, with a mason's hammer"),
             Res::Basalt => ("Basalt", [80, 78, 82], "basalt walls", "the Cinder Crown and burnt lands; a copper pickaxe or better"),
             Res::Obsidian => ("Obsidian", [70, 52, 96], "obsidian walls · the best tools", "black glass by lava; an iron pickaxe or better"),
             Res::Ice => ("Ice", [184, 224, 250], "ice walls", "the frozen lakes of the Rimelands"),
-            Res::Reed => ("Reed", [204, 170, 90], "thatched roofs", "cut reeds, cattails or dry grass, a sickle quicker"),
-            Res::Cloth => ("Cloth", [60, 90, 200], "banners · rugs", "pick blue flax flowers"),
+            Res::Reed => ("Reed", [204, 170, 90], "thatched roofs", "cut reeds, cattails or dry grass with a sickle"),
+            Res::Cloth => ("Cloth", [60, 90, 200], "banners · rugs", "cut blue flax flowers with a sickle"),
             Res::CopperOre => ("Copper ore", [92, 150, 125], "copper, at a furnace", "green-flecked veins deep in rock; any pickaxe"),
             Res::IronOre => ("Iron ore", [150, 90, 62], "iron, at a furnace", "rust-red veins deep in rock; a copper pickaxe or better"),
             Res::Copper => ("Copper", [214, 128, 70], "copper tools", "smelt copper ore at a furnace"),
@@ -174,7 +174,7 @@ pub fn res_of(material: u8) -> Option<Res> {
     })
 }
 
-/// Whether `material` is a plant that's cut for what it gives, reeds and flax, which G stops at
+/// Whether `material` is a plant that's cut for what it gives, reeds and flax, which a sickle's swing stops at
 /// though it can be walked through
 pub fn is_crop(material: u8) -> bool {
     matches!(material, REED | CATTAIL | DRY_GRASS | FLOWER_BLUE)

@@ -695,8 +695,8 @@ impl Audio {
         self.bus.add(voice(versions[pick].clone(), volume, pan, speed, meters, &self.playing));
     }
 
-    /// How loud the wind and the water around are, 0-1, and whether birds would be singing.
-    /// Each played somewhere off in the trees now and then.
+    /// How loud the wind is, see wind_level(), and the water around, 0-1, and whether birds would
+    /// be singing. Each played somewhere off in the trees now and then.
     pub fn ambience(&mut self, wind: f32, water: f32, birds: bool, view: &View, dt: f64) {
         if !self.ambience_on {
             if let Some(library) = LIBRARY.get() {
@@ -708,7 +708,7 @@ impl Audio {
                 self.ambience_on = true;
             }
         }
-        self.wind.set_volume(wind * 0.25 * self.volume);
+        self.wind.set_volume(wind * self.volume);
         self.water.set_volume(water * 0.25 * self.volume);
         self.bird_timer -= dt;
         if self.bird_timer <= 0.0 {
@@ -722,6 +722,18 @@ impl Audio {
             }
         }
     }
+}
+
+/// How loud the wind's bed plays on the ground, and at its windiest high up, at full volume. Very
+/// soft, only just there under everything else; it used to be 0.11 and 0.25.
+const WIND_LOW: f32 = 0.03;
+const WIND_HIGH: f32 = 0.05;
+
+/// How loud the wind is `height` meters above the sea: barely there on the ground, rising a
+/// little from 15 m up to its windiest at 45 m, on cliffs, sky isles and on the wing
+pub fn wind_level(height: f64) -> f32 {
+    let up = ((height - 15.0) / 30.0).clamp(0.0, 1.0) as f32;
+    WIND_LOW + (WIND_HIGH - WIND_LOW) * up
 }
 
 /// Whether `sound` has a recording that decodes, for other modules' tests to check what they play
@@ -1073,6 +1085,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The wind is very soft: barely there on the ground, only a little more high up or flying,
+    /// and even at its windiest well under the water lapping nearby
+    #[test]
+    fn the_wind_is_very_soft() {
+        assert_eq!(wind_level(0.0), WIND_LOW);
+        assert_eq!(wind_level(-20.0), WIND_LOW);
+        assert_eq!(wind_level(1000.0), WIND_HIGH);
+        assert!(WIND_LOW <= 0.03 && WIND_HIGH <= 0.05, "the wind got louder: {WIND_LOW} {WIND_HIGH}");
+        assert!(wind_level(30.0) > WIND_LOW && wind_level(30.0) < WIND_HIGH);
+        let library = decode_all(1);
+        let rms = |clip: &[f32]| (clip.iter().map(|s| s * s).sum::<f32>() / clip.len() as f32).sqrt();
+        let wind = rms(&library[&Sound::Wind][0]) * WIND_HIGH;
+        let water = rms(&library[&Sound::Water][0]) * 0.25;
+        println!("wind heard at its windiest {wind:.4}, water at its fullest {water:.4}");
+        assert!(wind < water * 0.35, "the wind at its windiest {wind} isn't soft beside the water {water}");
     }
 
     /// A sound on its own, not too loud, comes out of the mix just as it went in

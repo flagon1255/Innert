@@ -122,6 +122,19 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 
 ## Done (latest first)
 
+- Hitboxes and headshots (items 21, 22): capsules per head, body and limb for every creature kind,
+  following its animation; headshots crit (weapon's crit damage, else 1.5×); ≈0.1 ms in a busy
+  fight (merge 78168d1b).
+- On the `finedetail` prototype only, not AVI: calmer grass and gentle wind (item 25, merge
+  0c353a67), rock round two (item 28, merge 8538e121), leaves (item 28, merge ad0e3949), sharper High and Ultra and fine detail about half as costly, on for High and Ultra (item 28, merge b0e91992). Prototype exe: .claude\worktrees\finedetail\target\release\innert.exe.
+
+- Gathering only with tools (item 26): axe on trees, pickaxe on rock, shovel on clay, sand and
+  earth with the normal attack; no G, no bare hands; every class starts with stone tools, old
+  saves without them get them; reach 3.2 m (merge f05d7e07).
+- Wind very soft (item 20): ground 0.11 → 0.03, windiest 0.25 → 0.05 (merge a2268342).
+- On the `finedetail` prototype only, not AVI: golden hour and a warmer grade (item 23, merge
+  e29f0dd3).
+
 - Flying wings: Seraph, Aurelian, Stormcaller (now rarity 3), Drakeskin and Roc take off (hold
   jump) and climb, steered by the look, a Wind meter that drains per beat and refills on the
   ground; fall damage only when it runs out and you let go; ceiling 59 m; flying over raid walls

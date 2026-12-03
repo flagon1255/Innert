@@ -15,6 +15,8 @@ use crate::serpents;
 
 /// Fish and sharks: how they look, swim in schools and hunt, see Look::Silverfin
 pub mod sealife;
+/// What a shot or a blow can strike on each creature, its head apart, see Animal::hull()
+pub mod hitbox;
 use crate::weapons::Element;
 use crate::player::WaterLevel;
 use crate::worldgen::{Land, PropKind, World, is_passable, material::*};
@@ -3715,6 +3717,7 @@ static MADE_AHEAD: std::sync::Mutex<Option<Vec<Model>>> = std::sync::Mutex::new(
 /// Makes the models the game starts with ahead of it, see MADE_AHEAD
 pub fn make_ahead() {
     let models = crate::assets::apply_looks(animal_models());
+    hitbox::make_ahead();
     *MADE_AHEAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(models);
 }
 

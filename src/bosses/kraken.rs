@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 use nalgebra::UnitQuaternion;
 
 use super::*;
+use crate::animals::hitbox::Capsule;
 use crate::animals::{AnimalInstance, MODEL_RES, MOVING, Model, Part, ball, ellipsoid, limb, voxelize};
 use crate::player::WaterLevel;
 use crate::worldgen::material::*;
@@ -890,6 +891,35 @@ fn place(look: Look, part: usize, at: V3, rotation: UnitQuaternion<f64>, scale: 
 }
 
 impl Body {
+    /// What a shot or a blow can strike on it as it's drawn, in voxels, into `out`, see
+    /// animals::hitbox: its head, beak and all, its mantle, and every piece of its arms and
+    /// tentacles and of those sent up round the player. Nothing till it's been posed where it is.
+    pub fn hull(&self, vpm: f64, out: &mut Vec<Capsule>) {
+        if !self.laid {
+            return;
+        }
+        let k = size(self.look);
+        let r = HEAD * k;
+        let l = MANTLE * k;
+        out.push(Capsule::new(self.head - self.turn * Vector3::x() * 0.1 * r * vpm, self.head + self.turn * Vector3::x() * 0.7 * r * vpm, 1.15 * r * vpm, true));
+        let along_mantle = |x: f64| self.mantle + self.mantle_turn * Vector3::new(-x, 0.0, 0.0) * vpm;
+        out.push(Capsule::new(along_mantle(0.0), along_mantle(0.55 * l), 1.3 * k * vpm, false));
+        out.push(Capsule::new(along_mantle(0.55 * l), along_mantle(0.95 * l), 1.05 * k * vpm, false));
+        for (c, joints) in self.chains.iter().enumerate() {
+            let n = pieces_of(c);
+            for j in 0..n {
+                let club = c >= ARMS && j + 1 == n;
+                let thick = if club { 0.33 } else { 0.25 } * length_of(self.look, c, j);
+                out.push(Capsule::new(joints[j], joints[j + 1], thick * vpm, false));
+            }
+        }
+        for r in self.rising.iter().filter(|r| !r.joints.is_empty()) {
+            for j in 0..RISING_PIECES {
+                out.push(Capsule::new(r.joints[j], r.joints[j + 1], 0.25 * RISING_ROOT * k * rising_taper(j) * vpm, false));
+            }
+        }
+    }
+
     /// Its mantle, its head and every piece of its arms and tentacles, and its arms sent up round
     /// the player, to draw, tinted as weapons have left it, see animals::TINT_NONE
     pub fn instances(&self, vpm: f64, tint: u32, out: &mut Vec<AnimalInstance>) {

@@ -667,6 +667,9 @@ fn royal_weapons(library: &Library, mut seed: u32) -> Vec<Weapon> {
 
 /// The families of the weapons the player starts with, one of each, see kit()
 const KIT: [&str; 16] = ["sword", "bow", "staff", "axe", "hammer", "dagger", "spear", "wand", "greatsword", "katana", "scythe", "halberd", "scepter", "whip", "crossbow", "musket"];
+/// The tools a new player starts with, in stone, see Game::starter_tools(): only a tool gathers,
+/// and a sickle and a mason's hammer are made of what these do
+const STARTER_TOOLS: [tools::Tool; 3] = [tools::Tool::Hatchet, tools::Tool::Pickaxe, tools::Tool::Spade];
 /// How lucky what a new player starts with is, as for Library::odds(), and the rarest any part of
 /// it, or any weapon of it, can be, of Library::rarities: plain gear, common to rare, nothing
 /// with a special attack, see kit(). Weapons with special attacks are to be found.
@@ -1473,8 +1476,8 @@ impl Game {
     }
 
     /// The player armed with `kit`, as kit() rolls it: a sword, a bow and a staff, a crossbow and
-    /// a musket and one of every other kind of weapon, a few bundles of special ammo, and the
-    /// bucket. Replaces whatever weapons they had.
+    /// a musket and one of every other kind of weapon, a stone axe, pickaxe and shovel, a few
+    /// bundles of special ammo, and the bucket. Replaces whatever weapons and tools they had.
     fn arm_with(&mut self, kit: &[(usize, u32, Vec<f64>)]) {
         self.weapons.clear();
         self.combat.renumber(|_| None);
@@ -1483,6 +1486,11 @@ impl Game {
         let mut fresh = Vec::new();
         for (family, seed, odds) in kit {
             self.weapons.push(self.library.generate_with(*seed, Some(*family), odds));
+            fresh.push((Item::Weapon(self.weapons.len() - 1), 1));
+        }
+        // And a stone axe, pickaxe and shovel, as only tools gather, see starter_tools()
+        for tool in self.starter_tools() {
+            self.weapons.push(tool);
             fresh.push((Item::Weapon(self.weapons.len() - 1), 1));
         }
         fresh.push((Item::Bucket, 1));
@@ -1715,6 +1723,26 @@ impl Game {
     /// How many melee blows have landed, for a tool's to gather where they land, see tools.rs
     pub fn swings_landed(&self) -> u32 {
         self.combat.landed
+    }
+
+    /// Takes the best `tool` carried in hand, as the number key over it would: whether one was
+    pub fn hold_tool(&mut self, tool: tools::Tool) -> bool {
+        let best = self.best_gear(tool);
+        let slot = self.slots.iter().position(|&(item, _)| matches!(item, Item::Weapon(w) if best.is_some() && tools::gear(&self.library, &self.weapons[w]) == best));
+        match slot {
+            Some(slot) => {
+                self.hold(slot);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Stone tools of the kinds a new player needs, an axe, a pickaxe and a shovel, those not
+    /// carried already: gathering's only done with them, and the rest are made of what they gather
+    fn starter_tools(&self) -> Vec<Weapon> {
+        let carried = |tool| self.best_gear(tool).is_some();
+        STARTER_TOOLS.into_iter().filter(|&tool| !carried(tool)).filter_map(|tool| tools::make(&self.library, tool, tools::CRUDE)).collect()
     }
 
     /// Puts a tool of `grade` in the pack, see tools.rs, if there's one to make
@@ -5609,6 +5637,12 @@ impl Game {
             self.worn = Some(wings::GULL);
         }
         (self.glided, self.wings_told) = (carried.glided, carried.wings_told);
+        // A save from when bare hands gathered, or one whose axe, pickaxe or shovel was sold, given
+        // the stone ones it lacks, at the end of the pack, so there's no being stuck without wood
+        for tool in self.starter_tools() {
+            self.weapons.push(tool);
+            self.slots.push((Item::Weapon(self.weapons.len() - 1), 1));
+        }
         // A save from before there were levels starts at the floor of the furthest realm reached
         self.level = carried.level.unwrap_or(self.legacy_level).clamp(1, levels::LEVEL_CAP);
         self.experience = if self.level >= levels::LEVEL_CAP { 0.0 } else { carried.experience.clamp(0.0, levels::needed(self.level)) };
@@ -7854,9 +7888,9 @@ impl Game {
         {
             self.rng = hash(self.rng.wrapping_add(0x9e37_79b9));
             let rarity = &self.library.rarities[weapon.grade];
-            let speed = tools::gear(&self.library, &weapon).map_or(1.0, |g| g.speed());
+            let speed = tools::gear(&self.library, &weapon).map_or(tools::SPEED[tools::CRUDE], |g| g.speed());
             let lucky = if weapon.grade >= 2 { "! " } else { ": " };
-            self.say(format!("Crafted {} {} {}{lucky}G gathers {:.1}× faster with it now.", if weapon.grade == 1 { "an" } else { "a" }, rarity.display_name.to_lowercase(), weapon.name, speed / tools::BARE_HANDS));
+            self.say(format!("Crafted {} {} {}{lucky}take it in hand and swing it to gather, {} as quick as a stone one.", if weapon.grade == 1 { "an" } else { "a" }, rarity.display_name.to_lowercase(), weapon.name, tools::times_stone(speed)));
             self.give_weapon(weapon);
             self.cues.push(Cue::here(Sound::Place, 0.8).pitched(1.2));
         }
@@ -9660,6 +9694,48 @@ mod tests {
         assert_eq!(legacy.level(), (1, 0.0));
     }
 
+    /// Only tools gather, so every class sets out with a stone axe, pickaxe and shovel, on the quick
+    /// bar or in the pack, and what they gather pays for the sickle and mason's hammer; a save from
+    /// when bare hands gathered comes back with the ones it lacks, and one that has them gets none
+    #[test]
+    fn a_new_player_has_the_tools_to_begin() {
+        let world = World::from_packed_occupancy([8; 3], &[0; 4], AIR);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let mut game = Game::new(&world, &dry, 5, Vector3::new(4.0, 4.0, 4.0));
+        let tools_of = |g: &Game| {
+            let mut t: Vec<(tools::Tool, usize)> = g.slots.iter().filter_map(|(i, _)| if let Item::Weapon(w) = i { tools::of(&g.library, &g.weapons[*w]) } else { None }).collect();
+            t.sort_by_key(|(tool, tier)| (*tool as usize, *tier));
+            t
+        };
+        let starters: Vec<(tools::Tool, usize)> = STARTER_TOOLS.iter().map(|&t| (t, tools::CRUDE)).collect();
+        for class in crate::character::Class::ALL {
+            game.character.class = class;
+            game.new_character(7);
+            assert_eq!(tools_of(&game), starters, "{class:?}");
+            // A weapon of its own in hand, not a tool
+            assert!(game.held_tool().is_none(), "{class:?}");
+            for tool in STARTER_TOOLS {
+                assert!(game.hold_tool(tool) && game.held_tool() == Some((tool, tools::CRUDE)), "{class:?} {tool:?}");
+            }
+        }
+        // Two of the smallest trees and a block of stone with them pay for each tool there's none
+        // of to begin with
+        let gathered = crate::bases::Materials::new(4, crate::gather::PER_BLOCK as u32, 0);
+        for tool in [tools::Tool::Sickle, tools::Tool::Hammer] {
+            assert!(gathered.covers(tools::cost(tool, tools::CRUDE)), "{tool:?}");
+        }
+        // A save with no tools comes back with them, at the end of the pack, and one with them as it was
+        let mut carried = game.carried_save();
+        carried.slots.retain(|s| !matches!(&s.item, save::ItemSave::Weapon(w) if ["hatchet", "pickaxe", "spade"].contains(&w.family.as_str())));
+        let mut other = Game::new(&world, &dry, 9, Vector3::new(4.0, 4.0, 4.0));
+        other.restore(&carried, &game.world_save(), game.vitals());
+        assert_eq!(tools_of(&other), starters);
+        assert_eq!(other.slots.len(), carried.slots.len() + STARTER_TOOLS.len());
+        let again = other.carried_save();
+        other.restore(&again, &game.world_save(), game.vitals());
+        assert_eq!(other.slots.len(), again.slots.len());
+    }
+
     /// A bell in a save from before bells were taken out comes back a sceptre of the same rarity
     /// and level, its jewels still in it, in the bag and on a merchant's stall alike
     #[test]
@@ -9942,8 +10018,11 @@ mod tests {
         assert!(!game.socket(jewel(&game, "melee_rare"), sword), "past the cap");
         game.weapons[w].set_level(levels::ITEM_CAP, 2);
         assert_eq!(game.weapons[w].item_level(), levels::ITEM_CAP);
-        // Saved and back
+        // Saved and back, the stone tools carried as every player has them, so none are added
         game.weapons[w].set_level(30, 1);
+        for tool in game.starter_tools() {
+            game.give_weapon(tool);
+        }
         let carried: save::CarriedSave = serde_json::from_str(&serde_json::to_string(&game.carried_save()).unwrap()).unwrap();
         let mut other = Game::new(&world, &dry, 9, Vector3::new(4.0, 4.0, 4.0));
         other.restore(&carried, &game.world_save(), game.vitals());
@@ -10041,8 +10120,10 @@ mod tests {
         let world = World::from_packed_occupancy([8; 3], &[0; 4], AIR);
         let dry = |_: f64, _: f64| f64::NEG_INFINITY;
         let game = Game::new(&world, &dry, 12, Vector3::new(4.0, 4.0, 4.0));
-        let weapons: Vec<&Weapon> = game.slots.iter().filter_map(|(i, _)| if let Item::Weapon(w) = i { Some(&game.weapons[*w]) } else { None }).collect();
-        assert_eq!(weapons.len(), KIT.len());
+        let carried: Vec<&Weapon> = game.slots.iter().filter_map(|(i, _)| if let Item::Weapon(w) = i { Some(&game.weapons[*w]) } else { None }).collect();
+        // The stone tools besides, see a_new_player_has_the_tools_to_begin()
+        let (tools, weapons): (Vec<&Weapon>, Vec<&Weapon>) = carried.into_iter().partition(|w| tools::of(&game.library, w).is_some());
+        assert_eq!((weapons.len(), tools.len()), (KIT.len(), STARTER_TOOLS.len()));
         assert!(weapons.iter().all(|w| w.grade <= KIT_RAREST && w.profile.special.is_none() && w.parts.iter().all(|&p| library.components[p].tier <= KIT_RAREST)));
     }
 
@@ -10178,7 +10259,9 @@ mod tests {
         let mut game = Game::new(&world, &dry, 5, Vector3::new(4.0, 4.0, 4.0));
         game.restore(&later, &save::WorldSave::default(), (50.0, 50.0, 50.0));
         assert_eq!(game.worn_wings(), None);
-        assert_eq!(game.slots, vec![(Item::Wings(wings::by_id("roc").unwrap()), 1)]);
+        // And the stone tools it lacked after, see a_new_player_has_the_tools_to_begin()
+        assert_eq!(game.slots[..1], [(Item::Wings(wings::by_id("roc").unwrap()), 1)]);
+        assert_eq!(game.slots.len(), 1 + STARTER_TOOLS.len());
     }
 
     /// A game saved wearing wings that truly fly loads with them on, flying, and told how on

@@ -21,6 +21,7 @@ use std::sync::OnceLock;
 
 use nalgebra::{UnitQuaternion, Vector2, Vector3};
 
+use crate::animals::hitbox::Capsule;
 use crate::animals::{Animal, AnimalInstance, Look, MOVING, Model, Part, ball, ellipsoid, limb, voxelize};
 use crate::player::WaterLevel;
 use crate::weapons::Element;
@@ -65,7 +66,7 @@ enum Marks {
 pub(crate) struct Kind {
     pub length: f64,
     pub girth: f64,
-    head: f64,
+    pub head: f64,
     back: u8,
     pattern: u8,
     belly: u8,
@@ -1533,6 +1534,25 @@ impl Coils {
         let pivot = sweep_pivot(n);
         let reach = (pivot + 1..n).map(|k| (self.points[k] - self.points[pivot]).xy().norm()).fold(0.0, f64::max);
         (self.points[pivot], reach.max(1.0 * vpm))
+    }
+
+    /// What a shot or a blow can strike on it as it's drawn, in voxels, into `out`, see
+    /// animals::hitbox: its head and jaws, then its body from its neck to the tip of its tail,
+    /// tapering as it does. Nothing till it's been laid out where it is.
+    pub fn hull(&self, vpm: f64, out: &mut Vec<Capsule>) {
+        if !self.laid {
+            return;
+        }
+        let g = self.kind();
+        let down = Vector3::new(0.0, 0.0, self.sunk * vpm);
+        let head = self.head - down;
+        out.push(Capsule::new(head - self.forward * 0.25 * g.girth * vpm, head + self.forward * (0.95 * g.head - 0.9 * g.girth).max(0.0) * vpm, 1.15 * g.girth * vpm, true));
+        let body: Vec<Vector3<f64>> = self.body().map(|p| p - down).collect();
+        let n = body.len();
+        for k in 0..n {
+            let ahead = if k == 0 { head } else { body[k - 1] };
+            out.push(Capsule::new(ahead, body[k], 1.1 * g.girth * taper(k, n) * vpm, false));
+        }
     }
 
     /// Its head, its jaw and every piece of its body, to draw, tinted as weapons have left it, see
