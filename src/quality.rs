@@ -84,20 +84,22 @@ pub struct Settings {
     /// from their pieces, moving smoothly, rather than drawn in their baked frames, see src\baked.rs:
     /// about a twentieth more of tracing a busy town square's rays at 40 meters
     pub live_npcs: u32,
-    /// Rock and leaves near the camera split into 4x4x4 sub-voxels, 64 to a meter, made up from
-    /// the voxels as rays come to them, see detailHit() in shaders\traverse.comp. Off in every preset
-    /// while it's a prototype, `--set fine_detail=on` or the settings to try it; never on in Low's.
+    /// Rock, leaves and ground near the camera split into 4x4x4 sub-voxels, 64 to a meter, made up
+    /// from the voxels as rays come to them, see detailHit() in shaders\traverse.comp. Experimental:
+    /// off in every preset, as it costs 2-4 ms on a 4050 laptop on Medium where rock or ground fill
+    /// the view; `--set fine_detail=on` or the settings to try it; never anything on Low.
     pub fine_detail: bool,
     /// Out to how far, in meters, voxels are split four ways each way, then two ways
     pub detail_m: [f32; 2],
     /// The sides of steps of ground a voxel high lit as their tops, so slopes aren't banded light and
     /// dark, see shadeSurface() in shaders\traverse.comp: a lookup or two a pixel, cheap enough for
-    /// Low, but off in every preset while it's a prototype, `--set smooth_ground=on` to try it
+    /// Low, so on in every preset; `--set smooth_ground=off` without it
     pub smooth_ground: bool,
     /// Natural ground and rock lit as smooth land: normals and shade in hollows from the 4x4x4
     /// voxels round each corner of a face, kept with its light, so the light runs on from face to
-    /// face and the grid doesn't show, see terrainCorners() in shaders\traverse.comp. Off in every
-    /// preset while it's a prototype, `--set smooth_terrain=on` to try it.
+    /// face and the grid doesn't show, see terrainCorners() in shaders\traverse.comp. A few tenths
+    /// of a millisecond on a 4050 laptop on Medium, too much for a GTX 960, so on in all but Low;
+    /// `--set smooth_shading=off` without it.
     pub smooth_terrain: bool,
 }
 
@@ -146,8 +148,8 @@ impl Preset {
             fine_detail: false,
             // A sub-voxel's about a pixel across at 10 m at High's render scale, half of one at 20 m
             detail_m: [14.0, 24.0],
-            smooth_ground: false,
-            smooth_terrain: false,
+            smooth_ground: true,
+            smooth_terrain: true,
         };
         match self {
             Preset::Low => Settings {
@@ -165,6 +167,8 @@ impl Preset {
                 live_npcs: 18,
                 fine_detail: false,
                 detail_m: [0.0, 0.0],
+                // Half a millisecond on a 4050 laptop at the start, about two on a GTX 960
+                smooth_terrain: false,
                 ..high
             },
             Preset::Medium => Settings {
@@ -370,14 +374,15 @@ mod tests {
         assert_eq!(suited("NVIDIA GeForce RTX 3080", 0x10de, true, 4 * GB), Preset::Medium);
     }
 
-    /// Fine detail is a prototype: off in every preset until it's been seen, and Low has no range
-    /// for it at all, so even turned on it splits nothing there
+    /// Fine detail is experimental: off in every preset, and Low has no range for it at all, so even
+    /// turned on it splits nothing there. Smooth steps of ground are on in every preset, smooth light
+    /// on rock and ground in all but Low.
     #[test]
-    fn fine_detail_is_off_by_default() {
+    fn fine_detail_is_off_and_smooth_land_on_by_default() {
         for p in Preset::ALL {
             assert!(!p.settings().fine_detail, "{}", p.name());
-            assert!(!p.settings().smooth_ground, "{}", p.name());
-            assert!(!p.settings().smooth_terrain, "{}", p.name());
+            assert!(p.settings().smooth_ground, "{}", p.name());
+            assert_eq!(p.settings().smooth_terrain, p != Preset::Low, "{}", p.name());
         }
         assert_eq!(Preset::Low.settings().detail_m, [0.0, 0.0]);
         for p in [Preset::Medium, Preset::High, Preset::Ultra] {

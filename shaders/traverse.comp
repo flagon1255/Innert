@@ -32,11 +32,12 @@ const uint FLAG_SMOOTH_GROUND = 1u << 18;
 // Natural ground and rock lit as smooth land over many voxels, see terrainCorners()
 const uint FLAG_SMOOTH_TERRAIN = 1u << 19;
 // The three above are only in the pipelines made with these true, FINE for fine detail, SMOOTH for
-// smooth ground and land, see HotReloadComputePipeline::specialized(): in the others the driver
-// leaves out everything that's only for them, so the shader's as quick as it was before them while
-// they're off
+// smooth ground and TERRAIN for smooth land, see HotReloadComputePipeline::specialized(): in the
+// others the driver leaves out everything that's only for them, so the shader's as quick as it was
+// before them while they're off
 layout(constant_id = 0) const bool FINE = false;
 layout(constant_id = 1) const bool SMOOTH = false;
+layout(constant_id = 2) const bool TERRAIN = false;
 
 // Has to match the material ids in src\worldgen.rs
 const uint MAT_GRASS = 1;
@@ -281,11 +282,12 @@ layout(set = 3, binding = 5) readonly buffer Lights {
 layout(set = 3, binding = 6) buffer LightCache {
     uint cache[];
 };
-// Then, for natural ground and rock with FLAG_SMOOTH_TERRAIN, the way the land faces and how open it
-// is at the face's four corners, see terrainCorners(): two words of normals, 16 bits each, and one of
-// how open, a byte each, 0 for not worked out yet.
-// Has to match LIGHT_CACHE_WORDS in main.rs
-const uint CACHE_WORDS = 16;
+// Then, only with TERRAIN, for natural ground and rock with FLAG_SMOOTH_TERRAIN, the way the land
+// faces and how open it is at the face's four corners, see terrainCorners(): two words of normals,
+// 16 bits each, and one of how open, a byte each, 0 for not worked out yet.
+// Has to match LIGHT_CACHE_WORDS and TERRAIN_LIGHT_CACHE_WORDS in main.rs. However many words a
+// cache was made with, the entries are as many as fit in it.
+const uint CACHE_WORDS = TERRAIN ? 16u : 13u;
 const uint CACHE_PROBES = 8;
 const float CACHE_SCALE = 1024.0;
 // Once a face has this many samples it only takes the odd one more, so it can follow changes
@@ -2448,6 +2450,7 @@ uint cacheEntry(Hit hit, bool make) {
                 cache[e + 5] = pc.frame;
                 cache[e + 6] = 0;
                 cache[e + 12] = 0;
+                if (TERRAIN)
                 cache[e + 15] = 0;
                 return e;
             }
@@ -3602,7 +3605,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         // Natural land lit as smooth land: its normal and how open it is from the land round about,
         // over a few voxels, running on smoothly from face to face, see terrainCorners(). Worked out
         // when the face is new to the light cache, and now and then after to follow the land changing.
-        bool terrain = SMOOTH && (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
+        bool terrain = TERRAIN && (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
         vec2 terrain_at = vec2(0.5);
         vec3 terrain_bounce = vec3(0);
         if (terrain) {

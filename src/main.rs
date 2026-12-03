@@ -456,7 +456,10 @@ const LIGHT_MARGIN_M: f32 = 12.0;
 const LIGHT_FADE_M: f32 = 4.0;
 /// Has to match CACHE_WORDS in shaders\traverse.comp. How many entries the light cache has is
 /// up to how much memory the graphics card has, see memory.rs: the shader goes by how big it is.
-const LIGHT_CACHE_WORDS: u64 = 16;
+const LIGHT_CACHE_WORDS: u64 = 13;
+/// And with smooth light on rock and ground, which keeps more for each face, see terrainCorners()
+/// there: only when that can be on, so a card the game starts on Low on doesn't make room for it
+const TERRAIN_LIGHT_CACHE_WORDS: u64 = 16;
 
 // The box of fine detail around the camera, in meters. It gets rebuilt once the camera
 // gets this far from where it was last built.
@@ -1484,7 +1487,7 @@ struct App {
     // Light bounced onto each voxel face, gathered over frames, see LightCache in traverse.comp
     light_cache: Subbuffer<[u32]>,
     // What the light in it was gathered for. When that changes it's thrown away.
-    light_cache_for: Option<(u64, u32)>,
+    light_cache_for: Option<(u64, u32, bool)>,
     /// Which sun the frames were last drawn under, see sky_epoch in render(): a step of the sun
     /// with the day keeps it
     sky_epoch: u64,
@@ -2024,7 +2027,11 @@ impl Placed {
         // been picked, see memory.rs
         let window = setting("window").and_then(|v| v.split_once('x')).and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])).unwrap_or([1920, 1080]);
         let render = perf::render_bytes(render_extent(window, DEFAULT_RENDER_SCALE), window);
-        let memory = memory::plan(memory::card_budget(), terrain.width_m, terrain.height_m, terrain.voxels_per_meter, render);
+        // Room in the light cache for smooth light on rock and ground only if it can be on from the
+        // start, as it is in all but Low: turned on later, it makes do with fewer faces kept
+        let smooth_land = setting("smooth_shading").or(setting("smooth_terrain")).map_or(preset.smooth_terrain, quality::said_on);
+        let cache_words = if smooth_land { TERRAIN_LIGHT_CACHE_WORDS } else { LIGHT_CACHE_WORDS };
+        let memory = memory::plan(memory::card_budget(), terrain.width_m, terrain.height_m, terrain.voxels_per_meter, render, cache_words);
         terrain.width_m = memory.width_m;
         println!("Memory plan: {memory:?}");
         if let Some(v) = setting("tufts") {
@@ -3261,7 +3268,7 @@ impl App {
                 memory_type_filter: MemoryTypeFilter::PREFER_DEVICE,
                 ..Default::default()
             },
-            memory.light_cache_entries * LIGHT_CACHE_WORDS,
+            memory.light_cache_entries * memory.light_cache_words,
         )
         .unwrap();
         let instance_allocator = SubbufferAllocator::new(
@@ -7043,15 +7050,15 @@ impl App {
                         ui.checkbox(&mut self.shadows, "Shadows");
                         ui.checkbox(&mut self.ambient_occlusion, "Ambient Occlusion");
                         ui.checkbox(&mut self.bounce_light, "Bounce Light");
-                        ui.checkbox(&mut self.smooth_shading, "Smooth Voxel Shading");
+                        ui.checkbox(&mut self.smooth_shading, "Blend Light Between Voxels");
                         ui.checkbox(&mut self.wind, "Wind in the Leaves");
-                        if ui.checkbox(&mut self.fine_detail, "Fine Rock, Leaves and Ground Near You (prototype)").changed() {
+                        if ui.checkbox(&mut self.smooth_ground, "Smooth Steps of Ground").changed() {
                             self.reset_accum = true;
                         }
-                        if ui.checkbox(&mut self.smooth_ground, "Smooth Steps of Ground (prototype)").changed() {
+                        if ui.checkbox(&mut self.smooth_terrain, "Smooth Light on Rock and Ground").changed() {
                             self.reset_accum = true;
                         }
-                        if ui.checkbox(&mut self.smooth_terrain, "Land Lit as Smooth Land (prototype)").changed() {
+                        if ui.checkbox(&mut self.fine_detail, "Fine Rock, Leaves and Ground Near You (experimental)").changed() {
                             self.reset_accum = true;
                         }
                         if ui.checkbox(&mut self.falling_leaves, "Falling Leaves").changed() {
@@ -7500,7 +7507,9 @@ impl App {
         };
         // Light gathered under another sun, or in another world, is no good. The sun moving on with
         // the day only nudges it along, see daynight.rs.
-        let cache_for = (sky_epoch, self.terrain.seed);
+        // Nor what was kept with as many words to a face as the other way smooth light on rock
+        // and ground keeps it, see TERRAIN_LIGHT_CACHE_WORDS
+        let cache_for = (sky_epoch, self.terrain.seed, self.smooth_terrain);
         let clear_light_cache = self.light_cache_for != Some(cache_for);
         self.light_cache_for = Some(cache_for);
         let parity = (self.frame % 2) as usize;
@@ -7575,8 +7584,8 @@ impl App {
 
         // The fine detail and the smooth land only in a pipeline of their own, so they cost nothing
         // at all while they're off, see HotReloadComputePipeline::specialized()
-        // (FINE and SMOOTH in shaders\traverse.comp)
-        let traverse = self.render_pipeline.specialized(u32::from(self.fine_detail) | u32::from(self.smooth_ground || self.smooth_terrain) << 1);
+        // (FINE, SMOOTH and TERRAIN in shaders\traverse.comp)
+        let traverse = self.render_pipeline.specialized(u32::from(self.fine_detail) | u32::from(self.smooth_ground) << 1 | u32::from(self.smooth_terrain) << 2);
         builder
             .bind_pipeline_compute(traverse)
             .unwrap()
@@ -8401,7 +8410,7 @@ mod tests {
         assert!(TRAVERSE.contains(&format!("const uint FLAG_SMOOTH_TERRAIN = 1u << {};", FLAG_SMOOTH_TERRAIN.trailing_zeros())));
         assert_eq!(FLAG_SMOOTH_GROUND & (FLAG_DETAIL | FLAG_REFLECTIONS), 0);
         assert_eq!(FLAG_SMOOTH_TERRAIN & (FLAG_DETAIL | FLAG_SMOOTH_GROUND | FLAG_REFLECTIONS), 0);
-        assert!(TRAVERSE.contains(&format!("const uint CACHE_WORDS = {LIGHT_CACHE_WORDS};")));
+        assert!(TRAVERSE.contains(&format!("const uint CACHE_WORDS = TERRAIN ? {TERRAIN_LIGHT_CACHE_WORDS}u : {LIGHT_CACHE_WORDS}u;")));
         // Two matrices, eight vectors, and the detail's
         assert_eq!(std::mem::size_of::<View>(), 2 * 64 + 8 * 16 + 16);
         let view = &TRAVERSE[TRAVERSE.find("uniform View {").unwrap()..];
