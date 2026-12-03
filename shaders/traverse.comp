@@ -712,7 +712,7 @@ vec3 materialAlbedo(uint material, uvec3 coord) {
     color *= mix(vec3(1.06, 1.0, 0.9), vec3(0.94, 1.0, 1.08), region);
     // Rock painted on smoothly from voxel to voxel has only the faintest shade of its own, see
     // rockColor()
-    if (g_soft_albedo && g_flowing)
+    if (g_flowing)
     return color * (0.97 + 0.04 * fine);
     if (g_soft_albedo)
     return color * (0.88 + 0.04 * fine + 0.16 * clump);
@@ -2533,12 +2533,12 @@ vec3 rockColor(vec3 albedo, uint material, vec3 p, vec3 n, float open) {
     bool dark = material == 94u;
     if (!sandy && !dark) {
         // Run the grey, brown and clay layers into each other
-        vec3 warm = mix(vec3(0.20, 0.155, 0.115), vec3(0.27, 0.235, 0.20), big);
-        warm = mix(warm, vec3(0.30, 0.20, 0.12), smoothstep(0.62, 0.9, streak) * 0.7);
-        warm = mix(warm, vec3(0.24, 0.24, 0.235), smoothstep(0.55, 0.85, mid) * 0.5);
-        albedo = mix(albedo, warm, material == 92u ? 0.35 : 0.65);
+        vec3 warm = mix(vec3(0.15, 0.115, 0.085), vec3(0.235, 0.20, 0.165), big);
+        warm = mix(warm, vec3(0.25, 0.16, 0.09), smoothstep(0.62, 0.9, streak) * 0.7);
+        warm = mix(warm, vec3(0.20, 0.20, 0.195), smoothstep(0.55, 0.85, mid) * 0.5);
+        albedo = mix(albedo, warm, material == 92u ? 0.65 : 0.8);
     }
-    float shade = 0.78 + 0.26 * big + 0.16 * mid + 0.06 * small + 0.12 * (streak - 0.5);
+    float shade = 0.78 + 0.26 * big + 0.16 * mid + 0.06 * small + 0.08 * (streak - 0.5);
     albedo *= shade;
     // Down in the hollows and clefts
     albedo *= mix(vec3(0.68, 0.61, 0.55), vec3(1.0), smoothstep(0.15, 0.75, open));
@@ -3713,8 +3713,9 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         }
 
         g_soft_albedo = terrain;
-        // view.detail.z & 32 leaves rock its voxel by voxel colour, for comparing
-        bool flowing = terrain && flowingRock(material) && (uint(view.detail.z) & 32u) == 0u;
+        // Rock's colour painted on, with smooth shading or without; view.detail.z & 32 leaves it its
+        // voxel by voxel colour, for comparing
+        bool flowing = hit.level == MAIN && flowingRock(material) && (uint(view.detail.z) & 32u) == 0u;
         g_flowing = flowing;
         vec3 albedo = realmAlbedo(hit, material);
         g_soft_albedo = false;

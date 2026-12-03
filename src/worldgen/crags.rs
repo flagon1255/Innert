@@ -165,9 +165,9 @@ impl Relief {
             }
         }
         // And none at all next to what's left alone, so not a column of that is changed
-        for y in 1..sy - 1 {
-            for x in 1..sx - 1 {
-                if (y - 1..=y + 1).any(|y| (x - 1..=x + 1).any(|x| keep[x + y * sx])) {
+        for y in 0..sy {
+            for x in 0..sx {
+                if (y.saturating_sub(1)..(y + 2).min(sy)).any(|y| (x.saturating_sub(1)..(x + 2).min(sx)).any(|x| keep[x + y * sx])) {
                     rocky[x + y * sx] = 0.0;
                 }
             }
