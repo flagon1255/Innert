@@ -122,6 +122,12 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 
 ## Done (latest first)
 
+- Hitboxes and headshots (items 21, 22): capsules per head, body and limb for every creature kind,
+  following its animation; headshots crit (weapon's crit damage, else 1.5×); ≈0.1 ms in a busy
+  fight (merge 78168d1b).
+- On the `finedetail` prototype only, not AVI: calmer grass and gentle wind (item 25, merge
+  0c353a67), rock round two (item 28, merge 8538e121), leaves (item 28, merge ad0e3949).
+
 - Gathering only with tools (item 26): axe on trees, pickaxe on rock, shovel on clay, sand and
   earth with the normal attack; no G, no bare hands; every class starts with stone tools, old
   saves without them get them; reach 3.2 m (merge f05d7e07).
