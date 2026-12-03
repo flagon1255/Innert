@@ -3369,8 +3369,9 @@ impl App {
             detail_debug: setting("detail_debug").and_then(|v| v.parse().ok()).unwrap_or(0),
             // `--set smooth_ground=on`
             smooth_ground: setting("smooth_ground").map_or(preset.smooth_ground, quality::said_on),
-            // `--set smooth_terrain=on`
-            smooth_terrain: setting("smooth_terrain").map_or(preset.smooth_terrain, quality::said_on),
+            // `--set smooth_shading=on` (or `smooth_terrain=on`); not `smooth`, which is the voxel by
+            // voxel smooth shading every preset has
+            smooth_terrain: setting("smooth_shading").or(setting("smooth_terrain")).map_or(preset.smooth_terrain, quality::said_on),
             // `--set leaves=0` hides the falling leaves, as turning them off in the settings does
             falling_leaves: flag("leaves", quality::kept_leaves().unwrap_or(preset.falling_leaves)),
             sunbeams: flag("sunbeams", false),

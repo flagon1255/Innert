@@ -2564,6 +2564,51 @@ void terrainAt(uint e, vec2 local, out vec3 normal, out float open) {
     open = mix(mix(opens.x, opens.y, local.x), mix(opens.z, opens.w, local.x), local.y);
 }
 
+// For smooth land: how much of the sun reaches a point `local` across a face of it (0-1 along its
+// two axes), and the light bounced onto it, blended from what's kept for the face and for the three
+// faces of the land nearest the point beside it, the same way or a step up or down, by how near
+// their edges it is. So light and shade run on across the faces rather than changing face by face.
+void terrainBlend(Hit hit, vec2 local, inout float reaches, inout vec3 bounce) {
+    uint ua = (hit.axis + 1u) % 3u;
+    uint va = (hit.axis + 2u) % 3u;
+    ivec3 n = ivec3(hit.local_normal);
+    ivec3 du = ivec3(0);
+    du[ua] = local.x < 0.5 ? -1 : 1;
+    ivec3 dv = ivec3(0);
+    dv[va] = local.y < 0.5 ? -1 : 1;
+    float wu = abs(local.x - 0.5);
+    float wv = abs(local.y - 0.5);
+    float total = (1.0 - wu) * (1.0 - wv);
+    float sun = reaches * total;
+    vec3 light = bounce * total;
+    for (uint k = 1u; k < 4u; k++) {
+        float w = ((k & 1u) != 0u ? wu : 1.0 - wu) * ((k & 2u) != 0u ? wv : 1.0 - wv);
+        if (w < 0.01)
+        continue;
+        ivec3 c = ivec3(hit.coord) + ((k & 1u) != 0u ? du : ivec3(0)) + ((k & 2u) != 0u ? dv : ivec3(0));
+        if (isSolid(MAIN, c + n))
+        c += n;
+        else if (!isSolid(MAIN, c))
+        c -= n;
+        if (!isSolid(MAIN, c) || isSolid(MAIN, c + n))
+        continue;
+        Hit beside = hit;
+        beside.coord = uvec3(c);
+        uint e = cacheEntry(beside, false);
+        if (e == NO_ENTRY || cache[e + 6] == 0u)
+        continue;
+        uint samples;
+        vec3 l = cachedLight(e, samples);
+        if (samples == 0u)
+        continue;
+        sun += uintBitsToFloat(cache[e + 7]) * w;
+        light += l * w;
+        total += w;
+    }
+    reaches = sun / total;
+    bounce = light / total;
+}
+
 // Adds a sample of bounced light to a cache entry. Once it has plenty, half of what it has is
 // forgotten, so newer light counts for more. It's kept relative to view.cacheLevel, about how bright
 // everything lit by the sun and the sky is, so as the day goes round, what's gathered goes dimmer
@@ -3544,15 +3589,20 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         // over a few voxels, running on smoothly from face to face, see terrainCorners(). Worked out
         // when the face is new to the light cache, and now and then after to follow the land changing.
         bool terrain = (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
+        vec2 terrain_at = vec2(0.5);
+        vec3 terrain_bounce = vec3(0);
         if (terrain) {
             if (cache[e + 15] == 0u || (reshape && ((pc.frame / 2u + e / CACHE_WORDS) & 15u) == 0u))
             terrainCorners(hit.coord, uint(faceId(hit.local_normal)), e);
             uint ua = (hit.axis + 1u) % 3u;
             uint va = (hit.axis + 2u) % 3u;
             vec3 local = clamp(origin + dir * hit.t - vec3(hit.coord), 0.0, 1.0);
+            terrain_at = vec2(local[ua], local[va]);
             float open;
-            terrainAt(e, vec2(local[ua], local[va]), normal, open);
+            terrainAt(e, terrain_at, normal, open);
             ao = mix(0.25, 1.0, open);
+            uint kept;
+            terrain_bounce = cachedLight(e, kept);
         }
         // Spells and the like move too fast to keep their light, so theirs is worked out every frame
         float new_reaches, new_through;
@@ -3569,6 +3619,10 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         if (cached) {
             if (fresh)
             cachedDirectEnd(e, last, new_reaches, new_still, new_through, reaches, still, through);
+            // Smooth land: the sun and the bounce kept for this face blended with those of the faces
+            // next to it, by how near their edges the point is, so neither changes in steps of a voxel
+            if (terrain)
+            terrainBlend(hit, terrain_at, reaches, terrain_bounce);
             sun = sunOn(normal, reaches);
             local = still + new_moving;
             // Facing away from the sun says nothing about whether it shines round about
@@ -3681,6 +3735,8 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
                 // take a sample from every pixel that sees them, so they fill in fast, and after
                 // that only the odd one. Far off, after the first, only some of the pixels do.
                 indirect = cachedLight(e, samples);
+                if (terrain && cached && samples > 0u)
+                indirect = terrain_bounce;
                 uint wanted = far_face ? FAR_CACHE_SAMPLES : CACHE_SAMPLES;
                 bool filling = samples < wanted && (!far_face || samples == 0 || random(seed) < FAR_SAMPLE_CHANCE);
                 if (filling || random(seed) < 1.0 / 64.0) {
