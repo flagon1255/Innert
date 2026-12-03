@@ -4755,14 +4755,15 @@ impl Terrain {
         if is_grassy(top) {
             let r = hash3(gx as u32, gy as u32, self.settings.seed ^ 0xb1ade);
             let meadow = (fbm(xm / 14.0, ym / 14.0, 2, self.settings.seed.wrapping_add(7)) - 0.1).max(0.0) * 3.0;
-            // About the same number of flowers per square meter at any resolution
-            let flower_chance = 0.45 * (0.01 + meadow * 0.2) * (8.0 / vpm).powi(2).min(1.0) * if jungle { 0.3 } else { 1.0 };
+            // About the same number of flowers per square meter at any resolution: a few here and
+            // there all over the grass, so it's a carpet with flowers in it, and many in the meadows
+            let flower_chance = 0.45 * (0.03 + meadow * 0.25) * (8.0 / vpm).powi(2).min(1.0) * if jungle { 0.3 } else { 1.0 };
             let lush = smoothstep(-0.3, 0.4, fbm(xm / 9.0, ym / 9.0, 2, self.settings.seed.wrapping_add(8)));
             let (lush, chance) = if jungle { (1.0, 0.8) } else { (lush, 0.4 + 0.4 * lush) };
             if unit(r) < flower_chance {
                 blade = 1 + ((r >> 16) % max_stem) as i32;
                 let patch = hash3((xm / 4.0) as u32, (ym / 4.0) as u32, self.settings.seed ^ 0xf10e);
-                blade_top = [FLOWER_RED, FLOWER_YELLOW, FLOWER_PURPLE, FLOWER_WHITE][(patch % 4) as usize];
+                blade_top = [FLOWER_RED, FLOWER_YELLOW, FLOWER_PURPLE, FLOWER_WHITE, FLOWER_BLUE, FLOWER_PINK][(patch % 6) as usize];
             } else if self.settings.grass_tufts && unit(tuft) < chance {
                 // Taller in lush patches, with a lighter tip
                 let tallest = (0.1 + if jungle { 0.4 } else { 0.3 } * lush) * vpm;

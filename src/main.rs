@@ -1497,6 +1497,10 @@ struct App {
     sky_epoch: u64,
     // For things that move on their own, like waterfalls
     start_time: Instant,
+    /// `--set clock=0.05`: the shaders' clock, for what sways and flows, goes on that many seconds
+    /// a frame rather than with the time, so a capture's frames are as far apart however quickly
+    /// they're drawn, to see the wind in the leaves by
+    step_clock: Option<f32>,
     // Flowing water, simulated on the GPU
     water: Water,
     last_frame: Instant,
@@ -3472,6 +3476,7 @@ impl App {
             light_cache_for: None,
             sky_epoch: 0,
             start_time: Instant::now(),
+            step_clock: setting("clock").and_then(|v| v.parse().ok()),
             water,
             last_frame: Instant::now(),
             last_feet: None,
@@ -7085,7 +7090,7 @@ impl App {
                         ui.checkbox(&mut self.ambient_occlusion, "Ambient Occlusion");
                         ui.checkbox(&mut self.bounce_light, "Bounce Light");
                         ui.checkbox(&mut self.smooth_shading, "Blend Light Between Voxels");
-                        ui.checkbox(&mut self.wind, "Wind in the Leaves");
+                        ui.checkbox(&mut self.wind, "Gentle Wind in the Leaves and Grass");
                         if ui.checkbox(&mut self.smooth_ground, "Smooth Steps of Ground").changed() {
                             self.reset_accum = true;
                         }
@@ -7534,7 +7539,7 @@ impl App {
             history_limit,
             near_origin,
             near_size,
-            haze: [view.haze, self.start_time.elapsed().as_secs_f32(), lights.len() as f32, fade],
+            haze: [view.haze, self.step_clock.map_or(self.start_time.elapsed().as_secs_f32(), |s| self.frame as f32 * s), lights.len() as f32, fade],
             // Where its first column is kept in the room there is, which they go round, see
             // World::wrap
             window: [self.world.origin[0] as i32, self.world.origin[1] as i32, self.world.wrap[0] as i32, self.world.wrap[1] as i32],
