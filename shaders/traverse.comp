@@ -763,6 +763,12 @@ const float GUST_LENGTH = 26.0;
 const float GUST_SPEED = 1.4;
 // What swayed at most this many seconds ago is still taken to be moving, see shade()
 const float SWAY_SETTLE = 0.4;
+// From GRASS_BLEND_FROM to GRASS_BLEND_TO meters from the camera the tufts of grass take on the
+// colour of the ground they grow from, as further off a blade a voxel across is about a pixel and
+// only glitters, see hitAlbedo(). They're still there, as without them the ground between them
+// shows, dark in their shade.
+const float GRASS_BLEND_FROM = 5.0;
+const float GRASS_BLEND_TO = 20.0;
 // Only for what the camera sees: shadows and bounce light come from the leaves as they grow,
 // as tracing those rays through swaying leaves too costs much more
 bool g_sway = true;
@@ -2271,14 +2277,21 @@ vec3 hitAlbedo(Hit hit, uint material) {
     // anything more here costs every ray that hits anything.
     if (material == MAT_CLAY && hit.level != ANIMAL && voxelPoint(hit, vec3(0.5)).z < pc.sun_direction.w + 0.3 * float(max(pc.world_size.w, 1u)))
     albedo *= vec3(0.5, 0.62, 0.4);
-    // Blades of grass dark down among the roots, lighter and yellower up to their tips
+    // Blades of grass a little darker down among the roots, lighter and yellower up to their tips,
+    // one shade to a tuft rather than one to each of its voxels, so they don't speckle. Further
+    // off they take on the colour of the ground they grow from, as light as a blade halfway up, so
+    // far grass is a soft carpet rather than glittering blades, see GRASS_BLEND_FROM.
     if (hit.level != ANIMAL && (material == MAT_GRASS_BLADE || material == MAT_GRASS_TIP)) {
+        float vpm = float(max(pc.world_size.w, 1u));
         vec3 p = voxelPoint(hit, vec3(0.5) - vec3(hit.shift));
         float ground;
         grassAt(ivec2(floor(p.xy)), ground);
-        float h = clamp((p.z - ground) / (BLADE_HEIGHT * float(max(pc.world_size.w, 1u))), 0.0, 1.0);
-        albedo *= mix(0.4, 1.3, sqrt(h));
-        albedo = mix(albedo, albedo * vec3(1.2, 1.12, 0.62), h * h);
+        float h = clamp((p.z - ground) / (BLADE_HEIGHT * vpm), 0.0, 1.0);
+        uvec2 column = landscapeCoord(hit.level, uvec3(ivec3(hit.coord) - hit.shift)).xy;
+        albedo = materialAlbedo(material, uvec3(column, 0u)) * mix(0.62, 1.12, sqrt(h));
+        albedo = mix(albedo, albedo * vec3(1.12, 1.07, 0.72), h * h * 0.85);
+        vec3 under = materialAlbedo(MAT_GRASS, uvec3(column, uint(max(ground - 0.5, 0.0))));
+        albedo = mix(albedo, under * 1.45, 0.85 * smoothstep(GRASS_BLEND_FROM * vpm, GRASS_BLEND_TO * vpm, hit.t));
     }
     return albedo;
 }
