@@ -26,7 +26,7 @@ Waiting for go (2026-11-29, "To backlog"):
     denser undergrowth placed by light as a second, costlier job.
 
 24. **Fine detail near the camera** (2026-11-29, "Could we somehow increase voxels ?", then a
-    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE RUNNING again (2026-12-03, "continue"; paused 2026-11-30), now adding smooth shading of rock and ground everywhere after "in my screenshot, it doesn't look blocky at all", in
+    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE DONE (2026-12-03), waiting for the user's call; not merged. Smooth shading ≈+0.1–0.7 ms on Medium, fine detail near you ≈+2–4 ms Medium, +4–6 ms High; the gap to the reference is now mostly rock shapes and colour, not light. In
     `finedetail`: the world stays 16 voxels per metre; within ~30 m chosen materials (rock, leaves
     first) are split into 4×4×4 sub-voxels (64 per metre) made from the coarse voxel, its material
     and noise, fading out with distance, off on Low. The whole world at 32 per metre was ruled out
