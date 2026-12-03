@@ -751,9 +751,18 @@ bool sways(uint material) {
         || material == 17u || material == 18u || material == 25u || material == 26u || material == 87u || material == 88u;
 }
 
-// Leaves only sway this many meters from the camera, as further off it's too small to see and
-// costs as much as near by
-const float SWAY_REACH = 30.0;
+// Leaves and grass only sway this many meters from the camera, as further off it's too small to see
+// and costs as much as near by, and less and less of them past SWAY_CALM
+const float SWAY_REACH = 20.0;
+const float SWAY_CALM = 8.0;
+// The wind leans whole patches of leaves and grass this many meters across together, a voxel
+// downwind, so a bough or a clump of grass leans over as one rather than its voxels sliding about
+const float SWAY_PATCH = 1.5;
+// Gusts roll downwind this many meters apart, at this many meters a second
+const float GUST_LENGTH = 26.0;
+const float GUST_SPEED = 1.4;
+// What swayed at most this many seconds ago is still taken to be moving, see shade()
+const float SWAY_SETTLE = 0.4;
 // Only for what the camera sees: shadows and bounce light come from the leaves as they grow,
 // as tracing those rays through swaying leaves too costs much more
 bool g_sway = true;
@@ -764,18 +773,26 @@ bool g_clear_leaves = true;
 const float LEAF_CLEAR = 1.1;
 bool isFoliage(uint material);
 
-// How far leaves and flowers at `p`, in voxels of the main world, are blown aside right now: a
-// voxel either way along x and y, or not at all. A wind blowing mostly along x rolls across the
-// land in waves and gusts, the same over a patch of voxels, so a whole bit of a tree crown leans
-// over together.
-ivec3 sway(vec3 p) {
+// How far leaves and flowers at `p`, in voxels of the main world, are blown aside at `t` seconds:
+// a voxel downwind, along x, or not at all. Slow, broad gusts roll across the land, and each patch
+// SWAY_PATCH meters across leans over as one when a gust strong enough for it comes by and stands
+// up again once it's gone, so a bough or a clump of grass leans a little now and then rather than
+// rippling. Further from the camera fewer patches give way, none past SWAY_REACH.
+ivec3 sway(vec3 p, float t) {
+    float vpm = float(max(pc.world_size.w, 1u));
     // In meters across the whole landscape, so it carries on when the world moves on
-    p = (p + vec3(pc.window.xy, 0)) / float(max(pc.world_size.w, 1u));
-    float t = pc.haze.y;
-    float gust = 0.65 + 0.35 * sin(t * 0.21 + p.x * 0.013);
-    float wave = sin(p.x * 0.55 + p.y * 0.25 - t * 1.9 + p.z * 0.4) + 0.45 * sin(p.y * 0.7 - p.x * 0.2 - t * 3.1);
-    vec2 d = vec2(1.0, 0.45) * wave * gust;
-    return ivec3(round(d), 0);
+    vec3 m = (p + vec3(pc.window.xy, 0)) / vpm;
+    ivec3 clump = ivec3(floor(m / SWAY_PATCH));
+    vec3 middle = (vec3(clump) + 0.5) * SWAY_PATCH;
+    vec3 off = middle - (view.pixelToRay[3].xyz + vec3(pc.window.xy, 0)) / vpm;
+    float far = smoothstep(SWAY_CALM, SWAY_REACH, length(off));
+    // The gusts' fronts bend a little across the wind, and they come stronger and weaker over a
+    // minute or so
+    float along = middle.x + 0.3 * middle.y + 5.0 * sin(middle.y * 0.045);
+    float gust = (0.5 + 0.5 * sin((along - t * GUST_SPEED) * (6.2831853 / GUST_LENGTH))) * (0.8 + 0.2 * sin(t * 0.09 + middle.x * 0.01));
+    // Each patch gives way to a gust of a strength of its own, so they don't all go at once
+    float give = 0.45 + 0.3 * float(hash(uvec3(clump) + uvec3(4099u)) & 255u) / 255.0;
+    return gust > give + 0.6 * far ? ivec3(1, 0, 0) : ivec3(0);
 }
 
 // Whether a ray stops at a voxel of a stored brick, `cell` being the cell of its `brick`. Where
@@ -807,7 +824,7 @@ bool voxelHit(uint level, uint cell, ivec3 brick, uvec3 coord, bool through_wate
     float reach = SWAY_REACH * float(max(pc.world_size.w, 1u));
     if (dot(to_camera, to_camera) > reach * reach)
     return here;
-    ivec3 d = sway(p);
+    ivec3 d = sway(p, pc.haze.y);
     if (d == ivec3(0))
     return here;
     if (here && !sways(brickMaterial(level, cell, local)))
@@ -3516,6 +3533,16 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
     g_sway = false;
     g_clear_leaves = false;
     g_detail = false;
+    // Leaves move in the wind, so they can't be averaged over many frames while they do: only while
+    // their patch leans over or stands up again, see sway(), as in between they're as still as
+    // anything else and kept for as many frames, so they don't shimmer
+    if ((pc.flags & FLAG_WIND) != 0 && solid && hit.level != ANIMAL && sways(material)) {
+        vec3 p = hit.level == NEAR ? fromNear(vec3(hit.coord)) : vec3(hit.coord);
+        vec3 to_camera = p - view.pixelToRay[3].xyz;
+        float reach = SWAY_REACH * float(max(pc.world_size.w, 1u));
+        if (dot(to_camera, to_camera) < reach * reach && sway(p, pc.haze.y) != sway(p, pc.haze.y - SWAY_SETTLE))
+        g_dynamic = true;
+    }
     // Leaves blown aside are lit as they are where they grow, so their light and shade move with
     // them rather than flickering as they sway in and out of the shade of others
     if (solid && hit.shift != ivec3(0)) {
@@ -3615,9 +3642,6 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         g_dynamic = true;
         if (hit.level == ANIMAL && (animals[hit.instance].info.z == TINT_LIT || animals[hit.instance].info.z == TINT_BOLT))
         g_sky_lit = true;
-        // Leaves move in the wind, so they can't be averaged over many frames
-        if ((pc.flags & FLAG_WIND) != 0 && hit.level != ANIMAL && sways(material))
-        g_dynamic = true;
         bool held = hit.level == ANIMAL && animals[hit.instance].info.y == HELD;
         if (held)
         g_held = true;

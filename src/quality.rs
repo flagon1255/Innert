@@ -57,6 +57,9 @@ pub struct Settings {
     pub ambient_occlusion: bool,
     pub bounce_light: bool,
     pub smooth_shading: bool,
+    /// Leaves and grass leaning in the wind, see sway() in shaders\traverse.comp: gently, a patch
+    /// at a time as slow gusts roll by, and only near the camera, so it's cheap; off on Low all the
+    /// same, where every tenth of a millisecond counts
     pub wind: bool,
     /// Leaves drifting down from the trees round the camera, see leaves.rs: on in every preset, as
     /// they cost next to nothing, a few dozen single voxels
@@ -391,6 +394,14 @@ mod tests {
         }
         assert!(said_on("on") && said_on("1") && said_on("true"));
         assert!(!said_on("off") && !said_on("0") && !said_on(""));
+    }
+
+    /// The gentle wind in the leaves and grass is on in all but Low
+    #[test]
+    fn wind_is_on_in_all_but_low() {
+        for p in Preset::ALL {
+            assert_eq!(p.settings().wind, p != Preset::Low, "{}", p.name());
+        }
     }
 
     #[test]
