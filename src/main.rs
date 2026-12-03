@@ -202,6 +202,8 @@ enum PostStage {
 }
 // Bloom is computed at this fraction of the render resolution, has to match shaders\post.comp
 const BLOOM_SCALE: u32 = 4;
+/// How far apart the bloom blur's taps are, in bloom pixels, each time it's blurred
+const BLOOM_SPACINGS: [u32; 2] = [1, 3];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenderMode {
@@ -961,6 +963,8 @@ struct PostConstants {
     /// How much brighter it's shown, and how much of the color goes at night, see daynight::Sky
     exposure: f32,
     night: f32,
+    /// How golden the hour is, for the colour grade, see daynight::golden()
+    golden: f32,
 }
 
 // Runs one of post.comp's stages over an image of the given size
@@ -7701,6 +7705,7 @@ impl App {
                 bloom: self.bloom,
                 exposure: sky.exposure as f32,
                 night: sky.night as f32,
+                golden: sky.golden as f32,
             };
             for (i, set) in images.denoise_sets[parity].iter().enumerate() {
                 let step = 1 << i;
@@ -7710,8 +7715,12 @@ impl App {
             self.shafts.composite(&mut builder);
             if self.bloom > 0.0 {
                 dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_extract_set, constants(PostStage::BloomExtract, 0), images.bloom_extent);
-                dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[0], constants(PostStage::BloomBlurX, 0), images.bloom_extent);
-                dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[1], constants(PostStage::BloomBlurY, 0), images.bloom_extent);
+                // Blurred twice, the second time with its taps further apart, for a soft wide glow
+                // without the grid of dots one wide blur makes of small bright specks
+                for spacing in BLOOM_SPACINGS {
+                    dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[0], constants(PostStage::BloomBlurX, spacing), images.bloom_extent);
+                    dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[1], constants(PostStage::BloomBlurY, spacing), images.bloom_extent);
+                }
             }
             dispatch_post(&mut builder, &self.post_pipeline, &images.tonemap_set, constants(PostStage::Tonemap, 0), render_extent);
         }

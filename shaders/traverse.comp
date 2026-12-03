@@ -1874,6 +1874,22 @@ float daylight() {
     return smoothstep(-0.1, 0.25, view.sun.z);
 }
 
+// How golden the hour is: 1 from just as the sun's up till it's about ten degrees high, gone by
+// about thirty, 0 through the middle of the day and the night. Has to match golden() in
+// src\daynight.rs.
+float goldenHour() {
+    float z = view.sun.z;
+    return smoothstep(-0.03, 0.06, z) * (1 - smoothstep(0.15, 0.55, z));
+}
+
+// The bright haze round the sun: what the air scatters only a little off the sunlight's way, a
+// much narrower lobe than hazePhase(), on top of it, more of it in the golden hours. Has to match
+// shafts.comp.
+float haloPhase(float cos_angle, float golden) {
+    const float g = 0.82;
+    return (1 - g * g) / pow(1 + g * g - 2 * g * cos_angle, 1.5) * (0.04 + 0.15 * golden);
+}
+
 // The light the world's lit by, towards pc.sun_direction: the sun's, golden low in the sky and
 // never quite white, or at night the moon's, dim and blue, see src\daynight.rs
 vec3 sunColor() {
@@ -1912,6 +1928,30 @@ vec3 skyColor(vec3 dir) {
     return sky * day + night * (1 - day);
 }
 
+// The sky as it's seen, straight on or mirrored, rather than as it lights things, which stays
+// skyColor(): by day a richer blue, and in the golden hours a golden glow low round where the sun
+// is, the rest of the horizon a clear blue rather than the lilac its warm and blue make mixed. Not
+// in the realms, whose skies are their own.
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 skySeen(vec3 dir) {
+    vec3 sky = skyColor(dir);
+    float ours = 1 - max(view.realmSky[0].a, view.realmSky[1].a);
+    float golden = goldenHour() * ours;
+    float l = luminance(sky);
+    if (golden > 0) {
+        vec2 across = dir.xy / max(length(dir.xy), 1e-4);
+        vec2 sun_across = view.sun.xy / max(length(view.sun.xy), 1e-4);
+        float toward = 0.5 + 0.5 * dot(across, sun_across);
+        float low = 1 - smoothstep(0.0, 0.4, dir.z);
+        vec3 tint = mix(vec3(0.34, 0.56, 1.0), vec3(1.0, 0.68, 0.36), pow(toward, 4) * low);
+        sky = mix(sky, tint * (l / luminance(tint)), golden * 0.85);
+    }
+    return max(mix(vec3(l), sky, 1 + 0.18 * daylight() * ours), 0);
+}
+
 // What the realms make of the night sky where it's seen straight on, added to skyColor() there
 // alone, as it lights nothing, so the many other places the sky's looked at don't pay for it: the
 // dreaming realm's night violet, deep red over its bleeding half, and over the frozen realm
@@ -1945,7 +1985,9 @@ vec3 realmNight(vec3 dir) {
 // anything
 vec3 sunDisc(vec3 dir) {
     float d = max(dot(dir, view.sun.xyz), 0);
-    vec3 color = view.sunLight.rgb * (pow(d, 2000.0) * 50.0 + pow(d, 12.0) * 0.15);
+    // The disc, a bright haze round it, most with the sun low, and a wide soft glow
+    float aureole = (pow(d, 300.0) * 1.0 + pow(d, 40.0) * 0.3) * (0.3 + 0.7 * goldenHour());
+    vec3 color = view.sunLight.rgb * (pow(d, 2000.0) * 50.0 + aureole + pow(d, 12.0) * 0.15);
     if (view.moon.w > 0.001) {
         // A pale disc far off, darker where its seas are, lit as much as its phase says, the rest
         // of it just showing, with a soft glow round it as bright as it is
@@ -2790,7 +2832,7 @@ vec3 shadeSecondary(vec3 origin, vec3 dir, bool include_sun, float max_distance)
             return skyColor(dir) * 0.04;
         }
         // Seen in a reflection, the sky as it is; bounced into shade, only so much of it
-        return include_sun ? skyColor(dir) + sunDisc(dir) : skyColor(dir) * SKY_FILL;
+        return include_sun ? skySeen(dir) + sunDisc(dir) : skyColor(dir) * SKY_FILL;
     }
 
     uint material = hitMaterial(hit);
@@ -2869,7 +2911,7 @@ vec3 shadeWater(vec3 dir, vec3 pos, vec3 normal, bool open_sea, Hit voxel, float
     vec3 mirrored = reflect(dir, normal);
     vec3 reflection = (pc.flags & FLAG_REFLECTIONS) != 0
         ? shadeSecondary(pos + normal * 1e-3, mirrored, true, REFLECTION_REACH * float(max(pc.world_size.w, 1u)))
-        : skyColor(mirrored) + sunDisc(mirrored);
+        : skySeen(mirrored) + sunDisc(mirrored);
     vec3 scatter = waterScatter();
 
     Hit hit;
@@ -3239,8 +3281,12 @@ vec3 atmosphere(vec3 origin, vec3 dir, float distance, vec3 color, inout uint se
     float radius;
     sunMapBasis(u, v, center, radius);
     bool beams = (pc.flags & FLAG_SUNBEAMS) != 0;
-    vec3 sun_light = (pc.flags & FLAG_SHAFTS) != 0 ? vec3(0) : sunColor() * hazePhase(dot(dir, pc.sun_direction.xyz)) * 0.3;
+    float golden = goldenHour();
+    float towards_sun = dot(dir, pc.sun_direction.xyz);
+    vec3 sun_light = (pc.flags & FLAG_SHAFTS) != 0 ? vec3(0) : sunColor() * (hazePhase(towards_sun) + haloPhase(towards_sun, golden)) * 0.3;
     vec3 sky_light = ambientLight(vec3(0, 0, 1)) * 0.8;
+    // In the golden hours the haze glows warm all round, not lilac
+    sky_light = mix(sky_light, luminance(sky_light) * vec3(1.2, 0.95, 0.68), golden * 0.4);
     float sea_level = pc.sun_direction.w;
 
     float step_length = reach / HAZE_SAMPLES;
@@ -3469,7 +3515,8 @@ vec3 shade(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out float d
         // one's feet stays, with nothing past the edge anyway.
         fade_end = min(fade_end, max(edgeAlong(origin, dir), 6.0 * float(pc.world_size.w)));
         float fade = smoothstep(0.7 * fade_end, fade_end, distance);
-        color = mix(color, skyColor(normalize(vec3(dir.xy, max(dir.z, 0.02)))), fade);
+        // Into the sky as it's seen, so far hills fade into the blue or the golden glow behind them
+        color = mix(color, skySeen(normalize(vec3(dir.xy, max(dir.z, 0.02)))), fade);
         kept *= 1 - fade;
     }
     // Only as much of the color as still shows through the haze goes with the voxel's color,
@@ -3583,7 +3630,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         } else {
             distance = -1;
             guide.w = 6;
-            return skyColor(dir) + sunDisc(dir) * (FINE && g_leaf_gap ? 0.12 : 1.0) + realmNight(dir);
+            return skySeen(dir) + sunDisc(dir) * (FINE && g_leaf_gap ? 0.12 : 1.0) + realmNight(dir);
         }
     } else {
         distance = hit.t;
