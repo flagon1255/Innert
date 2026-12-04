@@ -5831,7 +5831,10 @@ impl App {
                 // moment between, to ring a bell or such
                 let pulse = settings_from_args().into_iter().find(|(k, _)| k == "boss_pulse").and_then(|(_, v)| v.parse::<usize>().ok());
                 let pressing = f > 30 && pulse.is_none_or(|n| (f - 31) % (n + 12) < n);
-                self.script_controls = combat::Controls { attack: pressing, holding: pressing, ..Default::default() };
+                // `--set boss_draw=1` holds the right button all the while, a bow drawn, so each
+                // press of the left looses an arrow
+                let drawn = settings_from_args().into_iter().any(|(k, v)| k == "boss_draw" && v != "0");
+                self.script_controls = combat::Controls { attack: pressing, holding: pressing, aiming: drawn && f > 20, ..Default::default() };
                 if f % 60 == 0 {
                     println!("frame {frame}: {}", self.game.report(eye));
                 }

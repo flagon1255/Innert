@@ -707,6 +707,32 @@ pub(crate) fn hit_pieces(look: Look) -> &'static [Vec<Capsule>] {
     kind(look).map_or(&[], |k| &made[k])
 }
 
+/// The shapes themselves of each of jointed boss `look`'s pieces, about its joint at its size, in
+/// meters, in the order of its pieces, those of its head marked: nothing for what it holds. Where a
+/// shot meets the capsules both of its head and of the rest of it, these tell which it truly
+/// comes to first, see animals::hitbox
+pub(crate) fn hit_shapes(look: Look) -> &'static [hitbox::Shapes] {
+    static MADE: OnceLock<Vec<Vec<hitbox::Shapes>>> = OnceLock::new();
+    let made = MADE.get_or_init(|| {
+        KINDS
+            .iter()
+            .map(|&look| {
+                let s = look.scale();
+                let (heads, held) = (head_pieces(look), held_pieces(look));
+                pieces(look)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(p, parts)| {
+                        let head = heads.contains(&p);
+                        if held.contains(&p) { hitbox::Shapes::default() } else { hitbox::Shapes::new(&parts.iter().map(|part| part.scaled(s)).collect::<Vec<Part>>(), res(look), |_| head) }
+                    })
+                    .collect()
+            })
+            .collect()
+    });
+    kind(look).map_or(&[], |k| &made[k])
+}
+
 /// The shapes of each of jointed boss `look`'s pieces, about its joint, at its build's size, for
 /// tests
 #[cfg(test)]

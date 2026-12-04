@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 
-use crate::animals::hitbox::Capsule;
+use crate::animals::hitbox::{Capsule, Shapes};
 use crate::animals::{self, Animal, AnimalInstance, Look, MODEL_RES, MOVING, Model, Part, ball, ellipsoid, limb, voxelize};
 use crate::bosses::{Boss, Deed};
 use crate::player::WaterLevel;
@@ -449,12 +449,12 @@ pub(crate) const PIECES: usize = 18;
 /// of tail, the left wing's inner and outer, the right's, then the thighs and shins of the hind
 /// legs left and right and the fore legs
 const BONES: usize = 22;
-const TORSO: usize = 0;
+pub(crate) const TORSO: usize = 0;
 const NECK: usize = 1;
-const HEAD: usize = 4;
-const JAW: usize = 5;
+pub(crate) const HEAD: usize = 4;
+pub(crate) const JAW: usize = 5;
 const TAIL: usize = 6;
-const WING: usize = 10;
+pub(crate) const WING: usize = 10;
 const THIGH: usize = 14;
 const SHIN: usize = 18;
 
@@ -2206,25 +2206,49 @@ impl Dragon {
     }
 
     /// What a shot or a blow can strike on it as it's drawn, in voxels, into `out`, see
-    /// animals::hitbox: each of its limbs as limbs() has them, a little wider for its scales,
-    /// horns and spines, its head marked. Nothing till it's been put where it is.
+    /// animals::hitbox: the capsules round each piece it's drawn in, about its joint, its head and
+    /// jaw marked. Nothing till it's been put where it is.
     pub fn hull(&self, vpm: f64, out: &mut Vec<Capsule>) {
+        for (at, turn, (capsules, _)) in self.hit_placed() {
+            out.extend(capsules.iter().map(|c| c.placed(at, turn, vpm)));
+        }
+    }
+
+    /// Each piece it's drawn in, to be struck: its joint, in voxels, how it's turned, and its
+    /// capsules and shapes about the joint, see hit_pieces(). None till it's been put where it is.
+    pub(crate) fn hit_placed(&self) -> Vec<(Vector3<f64>, UnitQuaternion<f64>, &'static (Vec<Capsule>, Shapes))> {
         if !self.placed {
-            return;
+            return Vec::new();
         }
-        let sp = spec(self.look);
-        let head = 1 + sp.necks;
-        for (k, (a, b, thick)) in limbs(&sp, &self.bones, vpm).into_iter().enumerate() {
-            out.push(Capsule::new(a, b, (thick * HULL_WIDER + HULL_SPARE * sp.s) * vpm, k == head));
-        }
+        let pieces = hit_pieces(self.look);
+        self.bones.iter().enumerate().filter(|(_, bone)| bone.shown).map(|(b, bone)| (bone.at, bone.turn, &pieces[model_of(b)])).collect()
     }
 }
 
-/// How much wider what a shot or a blow strikes on a dragon is than the thickness of its limbs
-/// that limbs() gives, and how much more at its size, in meters, for what grows on it, see
-/// Dragon::hull()
-const HULL_WIDER: f64 = 1.1;
-const HULL_SPARE: f64 = 0.04;
+/// What a shot or a blow can strike on each of dragon `look`'s pieces, in the order of its models,
+/// about its joint in meters at its size: the capsules round its shapes, its head's and jaw's
+/// marked, and its shapes themselves, as thick as they're drawn, to tell where a shot meets its
+/// head and where the rest of it, see animals::hitbox. Its limbs as limbs() has them missed its
+/// jaw, its horns and the edges of its wings, and its neck's capsules swallowed its head.
+pub(crate) fn hit_pieces(look: Look) -> &'static [(Vec<Capsule>, Shapes)] {
+    static MADE: OnceLock<Vec<(Vec<Capsule>, Shapes)>> = OnceLock::new();
+    let made = MADE.get_or_init(|| {
+        (0..KINDS.len() * PIECES)
+            .map(|job| {
+                let parts = piece_parts(job / PIECES, job % PIECES);
+                let head = matches!(job % PIECES, HEAD | JAW);
+                // Round its shapes as they're drawn, thickened to a voxel where they're thin,
+                // and half a voxel more for the voxels' corners
+                let drawn: Vec<Part> = parts.iter().map(|p| p.thickened(MODEL_RES)).collect();
+                let capsules = animals::hitbox::fit_parts(&drawn, head).into_iter().map(|c| Capsule { r: c.r + 0.5 / MODEL_RES, ..c }).collect();
+                let shapes = Shapes::new(&parts, MODEL_RES, |_| head);
+                (capsules, shapes)
+            })
+            .collect()
+    });
+    let k = kind(look);
+    &made[k * PIECES..(k + 1) * PIECES]
+}
 
 /// Whether a dragon that's been killed is still falling out of the sky, or crumpling and lying
 /// where it fell, so it's not to be taken away yet, see Game::reap()
