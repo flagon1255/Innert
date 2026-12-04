@@ -19975,4 +19975,82 @@ mod tests {
         assert!(ribs > 0.0 && !plain_hit, "a blow to its ribs: {ribs}");
         assert!(crit && (head / ribs - 2.0).abs() < 1e-6, "a blow to its head took {head} beside {ribs}");
     }
+
+    /// Every kind of weapon there is to shoot or swing, a bow, a crossbow, a musket, a pistol, a
+    /// staff and a sword, aimed at the chest of a Bandit Warlord coming on and fighting, strikes
+    /// it, and aimed at its head strikes it there for criticals, the weapon never rolling one of
+    /// itself; and so at a bandit, a skeleton and an Ironhide
+    #[test]
+    fn every_weapon_strikes_a_warlord_and_its_head() {
+        let library = crate::weapons::Library::load();
+        let vpm = 8.0;
+        // Open ground with room over it for one as tall as the Warlord
+        let size = [64u32 * 8, 64 * 8, 24 * 8];
+        let (tx, ty) = (size[0] as usize / 4, size[1] as usize / 4);
+        let mut occupancy = vec![0u128; tx * ty * (size[2] as usize / 8)];
+        occupancy[..tx * ty * 4].fill(u128::MAX);
+        let mut world = World::from_packed_occupancy(size, &occupancy, DIRT);
+        world.voxels_per_meter = 8;
+        let water = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = Vector3::new(32.0, 20.0, 4.0) * vpm;
+        for look in [Look::Warlord, Look::Bandit, Look::Skeleton, Look::Ironhide] {
+            for family in ["bow", "crossbow", "musket", "pistol", "staff", "sword"] {
+                let weapon = {
+                    let mut w = library.generate(5, library.family(family), 0.0);
+                    let mut profile = (*w.profile).clone();
+                    profile.effects.clear();
+                    profile.synergies.clear();
+                    profile.element = None;
+                    profile.stats.insert("critChance".into(), 0.0);
+                    profile.stats.insert("critDamage".into(), 2.0);
+                    w.profile = Rc::new(profile);
+                    w
+                };
+                let melee = family == "sword";
+                for at_head in [false, true] {
+                    let at = feet + Vector3::new(0.0, if melee { 2.2 } else { 12.0 }, 0.0) * vpm;
+                    let mut animals = if crate::rig::rigged(look) || look.is_boss() {
+                        vec![Animal::boss(look, at, [7, 8, -1], 3)]
+                    } else {
+                        let mut pack = crate::animals::spawn_pack(&world, &water, &[look], at, 0.0, 3);
+                        pack.truncate(1);
+                        pack
+                    };
+                    animals[0].face(-FRAC_PI_2);
+                    let before = animals[0].health;
+                    let mut combat = Combat::new(1, 0);
+                    let eye = feet + Vector3::new(0.0, 0.0, 1.6 * vpm);
+                    let mut crits = 0;
+                    // Five seconds of it coming on, the crosshair kept on it, a bow drawn all the
+                    // while, a press of the trigger every two thirds of a second
+                    for f in 0..60 * 5 {
+                        animals[0].update(&world, &water, Some(feet), 1.0 / 60.0);
+                        if let Some(b) = animals[0].boss.as_mut() {
+                            b.deeds.clear();
+                        }
+                        let hull = animals[0].hull(vpm);
+                        let target = if at_head {
+                            let heads: Vec<_> = hull.shapes.iter().filter(|c| c.head).collect();
+                            heads.iter().map(|c| (c.a + c.b) * 0.5).sum::<Vector3<f64>>() / heads.len().max(1) as f64
+                        } else {
+                            animals[0].center(vpm as u32)
+                        };
+                        let rotation = UnitQuaternion::rotation_between(&Vector3::y(), &(target - eye)).unwrap_or_else(UnitQuaternion::identity);
+                        let view = View { eye, rotation, tan: GAME_VIEW, vpm, speed: 0.0, stride: 0.0 };
+                        let press = f % 40 >= 25 && f % 40 < 30;
+                        let controls = Controls { attack: press, holding: press, aiming: !melee, ..Default::default() };
+                        let mut arena = Arena { world: &world, animals: &mut animals, view: &view, player: Some(feet), water: &water };
+                        combat.update(&mut arena, Some((0, &weapon)), None, controls, 1.0 / 60.0);
+                        crits += combat.popups.iter().filter(|p| p.text.ends_with('!')).count();
+                        combat.popups.clear();
+                    }
+                    let took = before - animals[0].health;
+                    let aimed = if at_head { "head" } else { "chest" };
+                    println!("{look:?}, {family} at its {aimed}: took {took:.0}, {crits} criticals");
+                    assert!(took > 0.0, "a {family} at a {look:?}'s {aimed} never struck it");
+                    assert!(!at_head || crits > 0, "a {family} at a {look:?}'s head never struck it there");
+                }
+            }
+        }
+    }
 }
