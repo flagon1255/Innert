@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 
-use crate::animals::hitbox::Capsule;
+use crate::animals::hitbox::{Capsule, Shapes};
 use crate::animals::{self, Animal, AnimalInstance, Look, MODEL_RES, MOVING, Model, Part, ball, ellipsoid, limb, voxelize};
 use crate::bosses::{Boss, Deed};
 use crate::gargoyles;
@@ -426,7 +426,7 @@ const TORSO: usize = 0;
 const HEAD: usize = 1;
 const JAW: usize = 2;
 const TAIL: usize = 3;
-const WING: usize = 4;
+pub(crate) const WING: usize = 4;
 const THIGH: usize = 8;
 const SHIN: usize = 10;
 const UPPER: usize = 12;
@@ -1839,23 +1839,56 @@ impl Flier {
     }
 
     /// What a shot or a blow can strike on it as it's drawn, in voxels, into `out`, see
-    /// animals::hitbox: each of its limbs as limbs() has them, a little wider for its feathers or
-    /// its stone, its head marked. Nothing till it's been put where it is, or once it's rubble.
+    /// animals::hitbox: the capsules round each piece it's drawn in, about its joint, its head and
+    /// jaw marked. Nothing till it's been put where it is, or once it's rubble.
     pub fn hull(&self, vpm: f64, out: &mut Vec<Capsule>) {
+        for (at, turn, (capsules, _)) in self.hit_placed() {
+            out.extend(capsules.iter().map(|c| c.placed(at, turn, vpm)));
+        }
+    }
+
+    /// Each piece it's drawn in, to be struck: its joint, in voxels, how it's turned, and its
+    /// capsules and shapes about the joint, see hit_pieces(), a sleeping gargoyle's head of stone
+    /// as instances() draws it. None till it's been put where it is, or once it's rubble.
+    pub(crate) fn hit_placed(&self) -> Vec<(V3, UnitQuaternion<f64>, &'static (Vec<Capsule>, Shapes))> {
         if !self.placed || self.rubble.is_some() {
-            return;
+            return Vec::new();
         }
-        let sp = spec(self.look);
-        for (k, (a, b, thick)) in limbs(&sp, &self.bones, vpm).into_iter().enumerate() {
-            out.push(Capsule::new(a, b, (thick * HULL_WIDER + HULL_SPARE * sp.s) * vpm, k == 1));
-        }
+        let pieces = hit_pieces(self.look);
+        let stone = gargoyles::is_gargoyle(self.look) && self.stone > 0.5;
+        self.bones
+            .iter()
+            .enumerate()
+            .filter(|(_, bone)| bone.shown)
+            .map(|(b, bone)| (bone.at, bone.turn, &pieces[if b == HEAD && stone { M_STONE_HEAD } else { model_of(b) }]))
+            .collect()
     }
 }
 
-/// How much wider what a shot or a blow strikes on an avian or a gargoyle is than the thickness of
-/// its limbs that limbs() gives, and how much more at its size, in meters, see Flier::hull()
-const HULL_WIDER: f64 = 1.1;
-const HULL_SPARE: f64 = 0.04;
+/// What a shot or a blow can strike on each of `look`'s pieces, in the order of its models, about
+/// its joint in meters at its size: the capsules round its shapes, its head's and jaw's marked, and
+/// its shapes themselves, as thick as they're drawn, to tell where a shot meets its head and where
+/// the rest of it, see animals::hitbox. Its limbs as limbs() has them missed much of its wings and
+/// its beak, and its body's capsule swallowed its head.
+pub(crate) fn hit_pieces(look: Look) -> &'static [(Vec<Capsule>, Shapes)] {
+    static MADE: OnceLock<Vec<(Vec<Capsule>, Shapes)>> = OnceLock::new();
+    let made = MADE.get_or_init(|| {
+        (0..KINDS.len() * PIECES)
+            .map(|job| {
+                let parts = piece_parts(job / PIECES, job % PIECES);
+                let head = matches!(job % PIECES, M_HEAD | M_JAW | M_STONE_HEAD);
+                // Round its shapes as they're drawn, thickened to a voxel where they're thin,
+                // and half a voxel more for the voxels' corners
+                let drawn: Vec<Part> = parts.iter().map(|p| p.thickened(MODEL_RES)).collect();
+                let capsules = animals::hitbox::fit_parts(&drawn, head).into_iter().map(|c| Capsule { r: c.r + 0.5 / MODEL_RES, ..c }).collect();
+                let shapes = Shapes::new(&parts, MODEL_RES, |_| head);
+                (capsules, shapes)
+            })
+            .collect()
+    });
+    let k = kind(look);
+    &made[k * PIECES..(k + 1) * PIECES]
+}
 
 /// Whether one that's been killed is still falling out of the sky, lying where it fell, or
 /// breaking up in pieces, so it's not to be taken away yet, see Game::reap()
