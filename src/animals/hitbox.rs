@@ -5,10 +5,16 @@
 //! its sides, so one past it struck. A shot or a blow landing on the capsules of its head is a
 //! headshot, which is a critical hit, see combat.rs.
 //!
+//! A capsule reaches a little past what it's round, and round a broad chest or a beast's whole
+//! body far enough to swallow the head beside it, so where a shot meets both a head's capsules and
+//! the rest's, it's followed through the shapes themselves to see which it truly comes to first,
+//! see ray_over().
+//!
 //! Each kind's capsules are worked out once from the shapes its frames, or its jointed pieces, are
 //! made of: one round each of its bones' shapes, see fit(). What it holds, a blade, a bow, a
-//! staff, isn't part of it. Dragons, avians, the great serpents and the krakens are made of
-//! jointed pieces of their own, and give their own, see Animal::hull().
+//! staff, isn't part of it. Dragons, avians and gargoyles are made of jointed pieces of their own,
+//! and each piece's capsules are fitted round its shapes the same way, see dragons::hit_pieces()
+//! and avians::hit_pieces(); the great serpents and the krakens give their own, see Animal::hull().
 
 use std::sync::OnceLock;
 
@@ -108,7 +114,7 @@ impl Hull {
     /// How far from `from` to `to`, 0-1, the line first comes within `pad` of it, and whether
     /// what it meets there is its head
     pub fn ray(&self, from: V, to: V, pad: f64) -> Option<(f64, bool)> {
-        ray_over(&self.shapes, from, to, pad)
+        ray_over(&self.shapes, from, to, pad, None)
     }
 
     /// The point of it nearest `p`, on its outside, how far that is from `p`, 0 if `p`'s inside
@@ -144,22 +150,138 @@ impl Hull {
     }
 }
 
+/// How finely, in meters, the line's followed between where it meets a creature's body and where
+/// it meets its head, for which of its shapes it really comes to first, see ray_over(); and the
+/// most steps it's followed in
+const STEP: f64 = 0.03;
+const MOST_STEPS: f64 = 96.0;
+/// How many steps before the first capsule it meets a shot's followed from, see ray_over()
+const BEFORE: f64 = 4.0;
+
+/// How far, in meters, the capsules round a dragon's or an avian's piece may reach past the ball
+/// round its shapes, for passing by pieces a shot comes nowhere near
+const PIECE_SLACK: f64 = 0.15;
+
+/// What of a creature's own shapes is at a point, in the units its capsules are in: Some(true) its
+/// head, Some(false) the rest of it, None nothing, for telling which its line really meets first
+/// where its capsules overlap, see ray_over()
+type Solid<'a> = &'a dyn Fn(V) -> Option<bool>;
+
 /// How far from `from` to `to`, 0-1, the line first comes within `pad` of any of `shapes`, and
-/// whether what it meets there is a head
-fn ray_over(shapes: &[Capsule], from: V, to: V, pad: f64) -> Option<(f64, bool)> {
+/// whether what it meets there is a head. A capsule reaches a little past what it's round, most
+/// of all round a broad chest or a beast's whole body, enough to swallow the head over it or in
+/// front of it, so where the line meets both the head's capsules and the rest's, whichever it
+/// meets first, it's followed from the one to the other, every `step`, through the creature's own
+/// shapes, `solid`, to see which it truly comes to first. Without them, the first it meets.
+fn ray_over(shapes: &[Capsule], from: V, to: V, pad: f64, solid: Option<(Solid, f64)>) -> Option<(f64, bool)> {
     let length = (to - from).norm();
     let way = (to - from).try_normalize(1e-9)?;
-    let mut first: Option<(f64, bool)> = None;
+    // Where it first meets its body, and its head, and how far on the last capsule it meets
+    // could reach
+    let (mut body, mut head): (Option<f64>, Option<f64>) = (None, None);
+    let mut end = 0.0f64;
     for c in shapes {
         if let Some(t) = c.met(from, way, pad).filter(|&t| t <= length) {
-            // The head over what it's on, where they meet
-            let better = first.is_none_or(|(f, head)| t < f - 1e-6 || (t <= f + 1e-6 && c.head && !head));
-            if better {
-                first = Some((t, c.head));
-            }
+            let first = if c.head { &mut head } else { &mut body };
+            *first = Some(first.map_or(t, |f| f.min(t)));
+            end = end.max(t + 2.0 * (c.r + pad));
         }
     }
-    first.map(|(t, head)| (t / length.max(1e-9), head))
+    // The head over what it's on, where they meet
+    let near = match (body, head) {
+        (None, None) => return None,
+        (Some(b), Some(h)) if b < h - 1e-6 => (b, false),
+        (_, Some(h)) => (h, true),
+        (Some(b), None) => (b, false),
+    };
+    // Followed through its shapes from there to past the furthest capsule it meets, for which it
+    // truly comes to first; none of them, and the capsule it met first only reached out past them
+    let first = match solid {
+        None => near,
+        Some((solid, step)) => {
+            let end = end.min(length);
+            let step = step.max((end - near.0) / MOST_STEPS);
+            // From a little before it, for a thin edge, a wing's or a frill's, sticking out of its
+            // capsule in front of what the line meets
+            let mut t = (near.0 - BEFORE * step).max(0.0);
+            loop {
+                if let Some(head) = solid(from + way * t) {
+                    break (t, head);
+                }
+                t += step;
+                if t > end {
+                    break near;
+                }
+            }
+        }
+    };
+    Some((first.0 / length.max(1e-9), first.1))
+}
+
+/// What of the shapes of a creature, or a piece of one, is at a point: its shapes in order, those
+/// of air cutting into those after them, which of them are its head, the box round each and the
+/// box round them all, and whether any of them is its head
+#[derive(Clone, Default)]
+pub(crate) struct Shapes {
+    parts: Vec<Part>,
+    head: Vec<bool>,
+    boxes: Vec<([f64; 3], [f64; 3])>,
+    lo: [f64; 3],
+    hi: [f64; 3],
+    any_head: bool,
+}
+
+impl Shapes {
+    /// `parts`, what it holds left out, each of them the head if `head` says it is: those too thin
+    /// thickened to a voxel, as they're drawn `res` voxels to the meter, see animals::voxelize()
+    pub(crate) fn new(parts: &[Part], res: f64, head: impl Fn(&Part) -> bool) -> Shapes {
+        let parts: Vec<Part> = parts.iter().map(|p| p.thickened(res)).collect();
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for part in parts.iter().filter(|p| p.material != AIR) {
+            let (a, b) = part.reach();
+            for i in 0..3 {
+                lo[i] = lo[i].min(a[i]);
+                hi[i] = hi[i].max(b[i]);
+            }
+        }
+        let head: Vec<bool> = parts.iter().map(head).collect();
+        let boxes = parts.iter().map(|p| p.reach()).collect();
+        let any_head = head.iter().any(|&h| h);
+        Shapes { parts, head, boxes, lo, hi, any_head }
+    }
+
+    /// The middle of the box round it and how far its corners are from that
+    fn ball(&self) -> (V, f64) {
+        let (lo, hi) = (V::from(self.lo), V::from(self.hi));
+        ((lo + hi) * 0.5, (hi - lo).norm() * 0.5)
+    }
+
+    /// Whether `p` is in it, and if so whether in its head
+    fn at(&self, p: V) -> Option<bool> {
+        if (0..3).any(|i| p[i] < self.lo[i] || p[i] > self.hi[i]) {
+            return None;
+        }
+        let p = [p.x, p.y, p.z];
+        let within = |n: usize| (0..3).all(|i| p[i] >= self.boxes[n].0[i] && p[i] <= self.boxes[n].1[i]);
+        let mut head = None;
+        for (n, part) in self.parts.iter().enumerate() {
+            if part.material == AIR || (head.is_some() && !self.head[n]) || !within(n) || !part.contains(p) {
+                continue;
+            }
+            if (0..n).any(|c| self.parts[c].material == AIR && within(c) && self.parts[c].contains(p)) {
+                continue;
+            }
+            // The head over what it's on, where they meet
+            if self.head[n] {
+                return Some(true);
+            }
+            if !self.any_head {
+                return Some(false);
+            }
+            head = Some(false);
+        }
+        head
+    }
 }
 
 /// The nearest points of the line from `a` to `b` and that from `c` to `d`, on each
@@ -403,8 +525,9 @@ pub fn fit_parts(parts: &[Part], head: bool) -> Vec<Capsule> {
 /// The capsules of `look` in frame `frame`, about the middle of its feet in meters, +x ahead:
 /// round the shapes of each of its bones, those of its head marked, what it holds left out. A
 /// look whose shapes aren't sorted into bones has no head, but for a fish or a shark, whose head
-/// is the front of it, see SNOUT.
-fn shaped(look: Look, frame: usize) -> Vec<Capsule> {
+/// is the front of it, see SNOUT. With them its shapes themselves, for one with a head of its own
+/// bones, to tell where a shot meets the head and where the rest, see ray_over().
+fn shaped(look: Look, frame: usize) -> (Vec<Capsule>, Option<Shapes>) {
     let parts = frame_parts(look, frame);
     let baked = crate::baked::baked(look);
     let (heads, held) = if baked { (crate::baked::head_bones(look), crate::baked::held_bones(look)) } else { (&[][..], &[][..]) };
@@ -438,7 +561,11 @@ fn shaped(look: Look, frame: usize) -> Vec<Capsule> {
             wrap(shapes, heads.contains(&(bone as u8)) || (fish && bone == 1), &mut out);
         }
     }
-    out
+    let held_part = |p: &Part| held.contains(&p.bone) || (p.split != 0 && held.contains(&p.split));
+    // Thin shapes thickened to a voxel, as they're drawn
+    let res = look.resolution();
+    let solid = (!heads.is_empty()).then(|| Shapes::new(&parts.iter().filter(|p| !held_part(p)).copied().collect::<Vec<Part>>(), res, |p| heads.contains(&p.bone)));
+    (out, solid)
 }
 
 /// The capsules of `look` in frame `frame`, see shaped(), worked out the first time they're wanted
@@ -446,10 +573,12 @@ fn frame_hull(look: Look, frame: usize) -> &'static [Capsule] {
     framed(look, frame).map_or(&[], |f| &f.0)
 }
 
-/// The capsules of `look` in frame `frame`, and the middle of a ball round them all and how far
-/// it reaches, in meters, worked out the first time they're wanted, see shaped()
-fn framed(look: Look, frame: usize) -> Option<&'static (Vec<Capsule>, V, f64)> {
-    static MADE: OnceLock<Vec<OnceLock<(Vec<Capsule>, V, f64)>>> = OnceLock::new();
+/// The capsules of `look` in frame `frame`, the middle of a ball round them all and how far it
+/// reaches, in meters, and its shapes for one with a head, worked out the first time they're
+/// wanted, see shaped()
+type Framed = (Vec<Capsule>, V, f64, Option<Shapes>);
+fn framed(look: Look, frame: usize) -> Option<&'static Framed> {
+    static MADE: OnceLock<Vec<OnceLock<Framed>>> = OnceLock::new();
     let made = MADE.get_or_init(|| (0..Look::ALL.len() * FRAMES).map(|_| OnceLock::new()).collect());
     // Which of Look::ALL it is, by how it's numbered, found once rather than every time
     static PLACES: OnceLock<Vec<usize>> = OnceLock::new();
@@ -463,10 +592,10 @@ fn framed(look: Look, frame: usize) -> Option<&'static (Vec<Capsule>, V, f64)> {
     let k = places.get(look as usize).copied().filter(|&k| k != usize::MAX)?;
     let frame = frame.min(FRAMES - 1);
     Some(made[k * FRAMES + frame].get_or_init(|| {
-        let shapes = shaped(look, frame);
+        let (shapes, solid) = shaped(look, frame);
         let middle = shapes.iter().map(|c| c.a + c.b).sum::<V>() / (2 * shapes.len()).max(1) as f64;
         let reach = shapes.iter().map(|c| (c.a - middle).norm().max((c.b - middle).norm()) + c.r).fold(0.0, f64::max);
-        (shapes, middle, reach)
+        (shapes, middle, reach, solid)
     }))
 }
 
@@ -479,6 +608,35 @@ fn jointed(rig: &crate::rig::Rig, position: V, turn: UnitQuaternion<f64>, vpm: f
             out.extend(piece.iter().map(|c| c.placed(position + turn * bone.at * s * vpm, turn * bone.turn, vpm)));
         }
     }
+}
+
+/// Where a shot from `from` to `to`, in voxels, first strikes what's drawn in pieces about joints,
+/// see ray_over(): `shapes` all its capsules placed, in voxels, and `pieces` each piece's joint, in
+/// voxels, how it's turned and its shapes about the joint, in meters
+fn ray_pieces(shapes: &[Capsule], pieces: &[(V, UnitQuaternion<f64>, &Shapes)], from: V, to: V, pad: f64, vpm: f64) -> Option<(f64, bool)> {
+    // Each piece the line comes near: what brings a point in the world into its own meters about
+    // its joint
+    let line = Capsule::new(from, to, 0.0, false);
+    let near: Vec<(nalgebra::Matrix3<f64>, V, &Shapes)> = pieces
+        .iter()
+        .filter(|(_, _, solid)| !solid.parts.is_empty())
+        .filter_map(|&(joint, turn, solid)| {
+            let (middle, reach) = solid.ball();
+            (line.gap(joint + turn * middle * vpm) <= reach * vpm + pad).then(|| (turn.inverse().to_rotation_matrix().into_inner() / vpm, joint, solid))
+        })
+        .collect();
+    let at = |p: V| {
+        let mut found = None;
+        for (back, joint, solid) in &near {
+            match solid.at(back * (p - joint)) {
+                Some(true) => return Some(true),
+                Some(false) => found = Some(false),
+                None => {}
+            }
+        }
+        found
+    };
+    ray_over(shapes, from, to, pad, Some((&at, STEP * vpm)))
 }
 
 /// Works out every kind's capsules ahead, while the game's loading, so none's worked out in the
@@ -494,9 +652,18 @@ pub fn make_ahead() {
                     let Some(&look) = Look::ALL.get(k) else { break };
                     if crate::rig::rigged(look) {
                         let _ = crate::rig::hit_pieces(look);
+                        let _ = crate::rig::hit_shapes(look);
                         continue;
                     }
-                    if look.is_dragon() || look.is_winged() || look.is_great_serpent() || look.is_kraken() || crate::serpents::kind(look).is_some() {
+                    if look.is_dragon() {
+                        let _ = crate::dragons::hit_pieces(look);
+                        continue;
+                    }
+                    if look.is_winged() {
+                        let _ = crate::avians::hit_pieces(look);
+                        continue;
+                    }
+                    if look.is_great_serpent() || look.is_kraken() || crate::serpents::kind(look).is_some() {
                         continue;
                     }
                     for frame in 0..FRAMES {
@@ -540,14 +707,54 @@ impl Animal {
         if self.in_frames() {
             let (frame, position, rotation, scale) = self.placement(vpm as u32);
             let k = scale * self.look.resolution();
-            if let Some((shapes, middle, reach)) = framed(self.look, frame).filter(|f| !f.0.is_empty()) {
+            if let Some((shapes, middle, reach, solid)) = framed(self.look, frame).filter(|f| !f.0.is_empty()) {
                 let back = rotation.inverse();
                 let (from, to, pad) = (back * (from - position) / k, back * (to - position) / k, pad / k);
                 if Capsule::new(from, to, 0.0, false).gap(*middle) > reach + pad {
                     return None;
                 }
-                return ray_over(shapes, from, to, pad);
+                let at = |p: V| solid.as_ref().and_then(|s| s.at(p));
+                return ray_over(shapes, from, to, pad, solid.as_ref().map(|_| (&at as Solid, STEP * vpm / k)));
             }
+        }
+        // A jointed boss: each of its pieces' shapes about its joint, to tell its head from the rest
+        if let Some(rig) = self.boss.as_ref().and_then(|b| b.rig.as_deref()) {
+            let (position, turn) = self.rig_placement(vpm);
+            let mut shapes = Vec::new();
+            jointed(rig, position, turn, vpm, &mut shapes);
+            if shapes.is_empty() {
+                return self.hull(vpm).ray(from, to, pad);
+            }
+            let s = rig.look.scale();
+            let pieces: Vec<(V, UnitQuaternion<f64>, &Shapes)> = rig
+                .bones
+                .iter()
+                .zip(crate::rig::hit_shapes(rig.look))
+                .filter(|(bone, _)| bone.shown)
+                .map(|(bone, solid)| (position + turn * bone.at * s * vpm, turn * bone.turn, solid))
+                .collect();
+            return ray_pieces(&shapes, &pieces, from, to, pad, vpm);
+        }
+        // A dragon, an avian or a gargoyle, the same way, each of its pieces about its joint
+        let placed = match (&self.dragon, &self.winged) {
+            (Some(d), _) => d.hit_placed(),
+            (_, Some(w)) => w.hit_placed(),
+            _ => Vec::new(),
+        };
+        if !placed.is_empty() {
+            // Only the pieces the line comes near, the ball round each piece's shapes a little
+            // wider for its capsules reaching past them
+            let line = Capsule::new(from, to, 0.0, false);
+            let placed: Vec<_> = placed
+                .into_iter()
+                .filter(|&(at, turn, (_, solid))| {
+                    let (middle, reach) = solid.ball();
+                    !solid.parts.is_empty() && line.gap(at + turn * middle * vpm) <= (reach + PIECE_SLACK) * vpm + pad
+                })
+                .collect();
+            let shapes: Vec<Capsule> = placed.iter().flat_map(|&(at, turn, (capsules, _))| capsules.iter().map(move |c| c.placed(at, turn, vpm))).collect();
+            let pieces: Vec<(V, UnitQuaternion<f64>, &Shapes)> = placed.iter().map(|&(at, turn, (_, solid))| (at, turn, solid)).collect();
+            return ray_pieces(&shapes, &pieces, from, to, pad, vpm);
         }
         self.hull(vpm).ray(from, to, pad)
     }
@@ -898,6 +1105,437 @@ mod tests {
         assert!(missed, "the ball round its middle reached its head after all");
     }
 
+    /// Where shots from all round `a` strike it, beside what's drawn of it: each shot aimed through
+    /// a point of what's drawn, from eyes in front of it, at its side, over it and behind it, and
+    /// `truth` saying what the line comes to first, Some(true) its head, Some(false) the rest of
+    /// it, None nothing. Counts, for what's seen first being the rest of it and its head, how many
+    /// were struck as nothing, as the rest of it and as its head.
+    fn shots_round(a: &Animal, v: f64, points: &[V], truth: &dyn Fn(V, V) -> Option<bool>, table: &mut [[usize; 3]; 2]) {
+        let eyes = [V::new(0.0, -9.0, 1.6), V::new(8.0, 3.0, 1.6), V::new(-5.0, 5.0, 6.0), V::new(-12.0, -14.0, 1.2)].map(|e| a.position + e * v);
+        for eye in eyes {
+            for &q in points {
+                let far = eye + (q - eye) * 1.5;
+                if let Some(seen) = truth(eye, far) {
+                    let struck = a.struck_along(eye, far, 0.0, v);
+                    table[seen as usize][struck.map_or(0, |s| 1 + s.1 as usize)] += 1;
+                }
+            }
+        }
+    }
+
+    /// Every jointed boss, as the game sets it in its lair and fighting, is struck by a shot
+    /// through any of what's drawn of it, from all round, and on the head where what the shot
+    /// comes to first is its head: the Bandit Warlord's head among them. Before, a broad chest's or
+    /// a beast's whole body's capsule swelled over the head, and a shot at an Ironhide's, a Rime
+    /// Jotun's or a Fenhulk's head was mostly taken as one at its body. The Stormbell's heart,
+    /// seen only up past the thin rim of its bell, is let off.
+    #[test]
+    fn shots_strike_jointed_bosses_where_they_are_drawn() {
+        static MODELS: OnceLock<Vec<Model>> = OnceLock::new();
+        let models = MODELS.get_or_init(crate::rig::models);
+        let vpm = 16u32;
+        let v = vpm as f64;
+        let world = open_ground(40, vpm);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = V::new(20.0, 20.0, 4.0) * v;
+        for &look in &crate::rig::KINDS {
+            let mut a = Animal::boss(look, feet + V::new(0.0, 9.0, 0.0) * v, [1, 2, -1], 5);
+            if let Some(b) = a.boss.as_mut() {
+                b.provoke();
+            }
+            let hits = crate::rig::hit_pieces(look);
+            let mut table = [[0usize; 3]; 2];
+            for f in 0..360 {
+                a.update(&world, &dry, Some(feet), 1.0 / 30.0);
+                if let Some(b) = a.boss.as_mut() {
+                    b.deeds.clear();
+                }
+                if f % 60 != 59 {
+                    continue;
+                }
+                let mut drawn = Vec::new();
+                a.rig_instances(vpm, &mut drawn);
+                // Each piece as it's drawn, and whether it's the head; what it holds left out
+                let placed: Vec<(&Model, V, UnitQuaternion<f64>, f64, bool)> = drawn
+                    .iter()
+                    .filter_map(|i| {
+                        let k = i.model() as usize - crate::animals::RIG_MODELS_AT;
+                        let head = hits.get(k % crate::rig::PIECES).filter(|c| !c.is_empty())?.iter().any(|c| c.head);
+                        let (at, turn, scale) = i.placed();
+                        Some((models.get(k)?, at, turn, scale, head))
+                    })
+                    .collect();
+                // The first of its voxels along a line, the head over the rest where they meet
+                let truth = |from: V, to: V| -> Option<bool> {
+                    let (length, step) = ((to - from).norm(), 0.3);
+                    let mut d = 0.0;
+                    while d < length {
+                        let w = from + (to - from) * (d / length);
+                        let mut seen = None;
+                        for &(m, at, turn, scale, head) in &placed {
+                            let q = turn.inverse() * (w - at) / scale;
+                            let [sx, sy, sz] = m.size;
+                            let (x, y, z) = ((q.x + sx as f64 * 0.5).floor(), (q.y + sy as f64 * 0.5).floor(), q.z.floor());
+                            if x >= 0.0 && y >= 0.0 && z >= 0.0 && x < sx as f64 && y < sy as f64 && z < sz as f64 && m.voxels[(x as u32 + (y as u32 + z as u32 * sy) * sx) as usize] != AIR {
+                                seen = Some(seen.unwrap_or(false) || head);
+                            }
+                        }
+                        if seen.is_some() {
+                            return seen;
+                        }
+                        d += step;
+                    }
+                    None
+                };
+                let mut points = Vec::new();
+                for &(m, at, turn, scale, head) in &placed {
+                    let all = drawn_voxels(&[AnimalInstance::new(0, at, turn, scale, 1.0, 0)], |_| Some(m), 2);
+                    points.extend(all.into_iter().step_by(if head { 5 } else { 53 }));
+                }
+                shots_round(&a, v, &points, &truth, &mut table);
+            }
+            let [body, head] = table;
+            println!("{look:?}: seen first its body {body:?} (struck as nothing, its body, its head), its head {head:?}");
+            let (shots, missed) = (body.iter().sum::<usize>() + head.iter().sum::<usize>(), body[0] + head[0]);
+            assert!(missed * 100 <= shots * 2, "{look:?}: {missed} of {shots} shots through it missed");
+            assert!(body[2] * 100 <= body.iter().sum::<usize>() * 9, "{look:?}: {} of {} shots at its body taken as at its head", body[2], body.iter().sum::<usize>());
+            if look != Look::Stormbell {
+                assert!(head[2] * 100 >= head.iter().sum::<usize>() * 92, "{look:?}: only {} of {} shots at its head taken as at its head", head[2], head.iter().sum::<usize>());
+            }
+        }
+    }
+
+    /// The monsters drawn in frames with heads of their own are struck through any of their shapes
+    /// and on the head where it's the head a shot comes to first, from all round, going about and
+    /// fighting: the bandits and the dead and the wolves, and the Mire Lurker, the Tusker and the
+    /// Bloater, whose heads were mostly taken for their bodies before
+    #[test]
+    fn shots_strike_framed_monsters_where_they_are_drawn() {
+        let vpm = 16u32;
+        let v = vpm as f64;
+        let world = open_ground(40, vpm);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = V::new(20.0, 20.0, 4.0) * v;
+        let looks: Vec<Look> = Look::ALL.into_iter().filter(|&l| framed(l) && l.is_monster() && crate::baked::baked(l) && !crate::baked::head_bones(l).is_empty()).collect();
+        assert!(looks.len() >= 15 && looks.contains(&Look::Bandit) && looks.contains(&Look::Skeleton), "{looks:?}");
+        for look in looks {
+            let (heads, held) = (crate::baked::head_bones(look), crate::baked::held_bones(look));
+            let is_held = |p: &Part| held.contains(&p.bone) || (p.split != 0 && held.contains(&p.split));
+            let mut table = [[0usize; 3]; 2];
+            // Three of it, each breathing and swaying in its own time, which goes by its number:
+            // numbered alike however many others the tests before have made
+            for id in [11, 12, 13] {
+                let mut pack = crate::animals::spawn_pack(&world, &dry, &[look], feet + V::new(0.0, 9.0, 0.0) * v, 0.0, id);
+                let mut a = pack.pop().expect("one of it");
+                a.id = id;
+                for f in 0..240 {
+                    a.update(&world, &dry, Some(feet), 1.0 / 30.0);
+                    if f % 60 != 59 {
+                        continue;
+                    }
+                    let (frame, position, rotation, scale) = a.placement(vpm);
+                    let k = scale * look.resolution();
+                    // Its shapes as they're drawn, those too thin to be thickened to a voxel
+                    let res = look.resolution();
+                    let parts: Vec<Part> = frame_parts(look, frame).iter().map(|p| p.thickened(res)).collect();
+                    let back = rotation.inverse();
+                    // The first of its shapes along a line, in the world
+                    let truth = |from: V, to: V| -> Option<bool> {
+                        let length = (to - from).norm();
+                        let mut d = 0.0;
+                        while d < length {
+                            let q = back * (from + (to - from) * (d / length) - position) / k;
+                            let p = [q.x, q.y, q.z];
+                            for (n, part) in parts.iter().enumerate() {
+                                if part.material != AIR && !is_held(part) && part.contains(p) && !parts[..n].iter().any(|c| c.material == AIR && c.contains(p)) {
+                                    return Some(heads.contains(&part.bone));
+                                }
+                            }
+                            d += 0.25;
+                        }
+                        None
+                    };
+                    let points: Vec<V> = solid(&parts, 0.04, is_held).into_iter().step_by(13).map(|p| position + rotation * p * k).collect();
+                    shots_round(&a, v, &points, &truth, &mut table);
+                }
+            }
+            let [body, head] = table;
+            println!("{look:?}: seen first its body {body:?} (struck as nothing, its body, its head), its head {head:?}");
+            let (shots, missed) = (body.iter().sum::<usize>() + head.iter().sum::<usize>(), body[0] + head[0]);
+            assert!(missed * 100 <= shots, "{look:?}: {missed} of {shots} shots through it missed");
+            assert!(body[2] * 100 <= body.iter().sum::<usize>() * 3, "{look:?}: {} of {} shots at its body taken as at its head", body[2], body.iter().sum::<usize>());
+            assert!(head[2] * 100 >= head.iter().sum::<usize>() * 95, "{look:?}: only {} of {} shots at its head taken as at its head", head[2], head.iter().sum::<usize>());
+        }
+    }
+
+    /// A piece of a creature drawn in jointed pieces of its own, as it's drawn: its model, where it
+    /// is, turned how and at what scale, in voxels, and what of it it is, BODY, HEAD or WING
+    type Piece = (&'static Model, V, UnitQuaternion<f64>, f64, usize);
+    const BODY: usize = 0;
+    const HEAD: usize = 1;
+    const WING: usize = 2;
+
+    /// What of `pieces` a line from `from` to `to` comes to first, the head over the rest where
+    /// they meet and the rest over a wing; None if it passes them all by
+    fn first_drawn(pieces: &[Piece], from: V, to: V) -> Option<usize> {
+        // Where along it, 0 to 1, it's in the box round each piece's model
+        let mut spans = Vec::new();
+        let mut step = f64::MAX;
+        for (n, &(m, at, turn, scale, _)) in pieces.iter().enumerate() {
+            let back = turn.inverse();
+            let (o, d) = (back * (from - at) / scale, back * (to - from) / scale);
+            let [sx, sy, sz] = m.size.map(f64::from);
+            let (lo, hi) = (V::new(-sx * 0.5, -sy * 0.5, 0.0), V::new(sx * 0.5, sy * 0.5, sz));
+            let (mut t0, mut t1) = (0.0f64, 1.0f64);
+            for i in 0..3 {
+                if d[i].abs() < 1e-12 {
+                    if o[i] < lo[i] || o[i] > hi[i] {
+                        t0 = 2.0;
+                    }
+                    continue;
+                }
+                let (a, b) = ((lo[i] - o[i]) / d[i], (hi[i] - o[i]) / d[i]);
+                t0 = t0.max(a.min(b));
+                t1 = t1.min(a.max(b));
+            }
+            if t0 <= t1 {
+                spans.push((t0, t1, n, o, d));
+                // A third of one of its voxels at a time
+                step = step.min(0.33 / d.norm());
+            }
+        }
+        let start = spans.iter().map(|s| s.0).fold(f64::MAX, f64::min);
+        let end = spans.iter().map(|s| s.1).fold(f64::MIN, f64::max);
+        let mut t = start;
+        while t <= end {
+            let mut seen: Option<usize> = None;
+            for &(t0, t1, n, o, d) in &spans {
+                if t < t0 || t > t1 {
+                    continue;
+                }
+                let (m, what) = (pieces[n].0, pieces[n].4);
+                let q = o + d * t;
+                let [sx, sy, sz] = m.size;
+                let (x, y, z) = ((q.x + sx as f64 * 0.5).floor(), (q.y + sy as f64 * 0.5).floor(), q.z.floor());
+                if x >= 0.0 && y >= 0.0 && z >= 0.0 && x < sx as f64 && y < sy as f64 && z < sz as f64 && m.voxels[(x as u32 + (y as u32 + z as u32 * sy) * sx) as usize] != AIR {
+                    seen = Some(match (seen, what) {
+                        (Some(HEAD), _) | (_, HEAD) => HEAD,
+                        (Some(BODY), _) | (_, BODY) => BODY,
+                        _ => WING,
+                    });
+                }
+            }
+            if seen.is_some() {
+                return seen;
+            }
+            t += step;
+        }
+        None
+    }
+
+    /// Every dragon, every avian and gargoyle and the great serpents of the air, called down out of
+    /// the sky after the player as the game calls them, flying, beating their wings, diving,
+    /// banking and wheeling round, are struck by a shot through any of what's drawn of them, from
+    /// the ground and from all round them in the air: on the body, the wings as well, or on the
+    /// head where the head's what the shot comes to first; and a shot clearly past them misses.
+    /// The Sky Isles' raid bosses, the Roc, the Thunderbird and the Harpy Queen, among them; their
+    /// own two, the Aeolith and the Stormbell, are jointed bosses, see above.
+    #[test]
+    fn shots_strike_fliers_where_they_are_drawn() {
+        static MODELS: OnceLock<(Vec<Model>, Vec<Model>, Vec<Model>)> = OnceLock::new();
+        let (dragons, winged, serpents) = MODELS.get_or_init(|| (crate::dragons::models(), crate::avians::models(), crate::serpents::part_models()));
+        let vpm = 8u32;
+        let v = vpm as f64;
+        let world = open_ground(120, vpm);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = V::new(60.0, 60.0, 4.0) * v;
+        let ground = feet.z;
+        // Each piece of it as it's drawn, and what of it it is
+        let pieces = |a: &Animal| -> Vec<Piece> {
+            let mut drawn = Vec::new();
+            if let Some(d) = &a.dragon {
+                crate::dragons::instances(a, d, v, &mut drawn);
+            } else if let Some(w) = &a.winged {
+                crate::avians::instances(a, w, v, &mut drawn);
+            } else if let Some(c) = a.coils() {
+                c.instances(v, 0, &mut drawn);
+            }
+            drawn
+                .iter()
+                .filter_map(|i| {
+                    let m = i.model() as usize;
+                    let (at, turn, scale) = i.placed();
+                    let (model, what) = if a.dragon.is_some() {
+                        let k = m.checked_sub(crate::animals::DRAGON_MODELS_AT)?;
+                        let p = k % crate::dragons::PIECES;
+                        let what = match p {
+                            crate::dragons::HEAD | crate::dragons::JAW => HEAD,
+                            _ if (crate::dragons::WING..crate::dragons::WING + 4).contains(&p) => WING,
+                            _ => BODY,
+                        };
+                        (dragons.get(k)?, what)
+                    } else if a.winged.is_some() {
+                        let k = m.checked_sub(crate::animals::WINGED_MODELS_AT)?;
+                        let p = k % crate::avians::PIECES;
+                        let what = match p {
+                            crate::avians::M_HEAD | crate::avians::M_JAW | crate::avians::M_STONE_HEAD => HEAD,
+                            _ if (crate::avians::WING..crate::avians::WING + 4).contains(&p) => WING,
+                            _ => BODY,
+                        };
+                        (winged.get(k)?, what)
+                    } else {
+                        let k = m.checked_sub(crate::animals::ANIMAL_MODELS - crate::serpents::PART_MODELS)?;
+                        (serpents.get(k)?, if k % 3 < 2 { HEAD } else { BODY })
+                    };
+                    Some((model, at, turn, scale, what))
+                })
+                .collect()
+        };
+        let mut looks: Vec<Look> = crate::dragons::KINDS.iter().chain(&crate::avians::KINDS).copied().collect();
+        looks.extend(crate::serpents::GREATS.iter().filter(|g| g.medium == crate::serpents::Medium::Air).map(|g| g.look));
+        let mut checked = 0;
+        for look in looks {
+            let reach = look.reach();
+            let start = feet + V::new(10.0 + reach, 4.0, 6.0) * v;
+            let mut a = if look.is_dragon() {
+                crate::dragons::called(look, start, feet, 1, v, 5)
+            } else if look.is_winged() {
+                crate::avians::called(look, start, feet, 1, v, 5)
+            } else {
+                let mut a = Animal::boss(look, start, [1, 2, -1], 5);
+                if let Some(b) = a.boss.as_mut() {
+                    b.provoke();
+                }
+                a
+            };
+            // Shots through what's drawn, by what it is and what they struck, nothing, its body or
+            // its head; shots clearly past it, and how many of them struck it
+            let mut table = [[0usize; 3]; 3];
+            let (mut past, mut past_struck) = (0usize, 0usize);
+            // How often it was seen in the air, diving, banked, its wings up and down, and which
+            // ways it was seen heading
+            let (mut aloft, mut diving, mut banked, mut up, mut down, mut ways) = (0, 0, 0, 0, 0, 0u8);
+            let mut last: Option<V> = None;
+            for f in 0..900 {
+                a.update(&world, &dry, Some(feet), 1.0 / 30.0);
+                if let Some(b) = a.boss.as_mut() {
+                    b.deeds.clear();
+                }
+                if f % 30 != 29 && f % 30 != 28 {
+                    continue;
+                }
+                let placed = pieces(&a);
+                let Some(&(_, middle, turn, _, _)) = placed.first() else { continue };
+                if f % 30 == 28 {
+                    last = Some(middle);
+                    continue;
+                }
+                // How it's flying
+                if middle.z - ground > 2.0 * v {
+                    aloft += 1;
+                }
+                if last.is_some_and(|l| (middle.z - l.z) * 30.0 < -4.0 * v) {
+                    diving += 1;
+                }
+                let side = turn * V::y();
+                if side.z.abs() > 0.26 {
+                    banked += 1;
+                }
+                let ahead = turn * V::x();
+                ways |= 1 << (((ahead.y.atan2(ahead.x) / std::f64::consts::TAU + 1.0) * 4.0) as u32 % 4);
+                if let Some(&(_, _, wing, _, _)) = placed.iter().find(|p| p.4 == WING) {
+                    let lift = (wing * V::y()).dot(&(turn * V::z()));
+                    if lift > 0.2 {
+                        up += 1;
+                    } else if lift < -0.2 {
+                        down += 1;
+                    }
+                }
+                // From the player on the ground and from all round it in the air
+                let out = 6.0 + 1.5 * reach;
+                let eyes = [feet + V::new(0.0, 0.0, 1.6) * v, middle + V::new(out, -out * 0.4, 2.0) * v, middle + V::new(-out * 0.7, out * 0.7, -3.0) * v, middle + V::new(3.0, -4.0, out) * v, middle + V::new(-out * 0.7, -out * 0.7, -out * 0.4) * v];
+                let mut points = Vec::new();
+                for &(m, at, turn, scale, what) in &placed {
+                    let all = drawn_voxels(&[AnimalInstance::new(0, at, turn, scale, 1.0, 0)], |_| Some(m), 2);
+                    let every = match what {
+                        HEAD => 3,
+                        WING => 23,
+                        _ => 41,
+                    };
+                    points.extend(all.into_iter().step_by(every).map(|p| (p, what)));
+                }
+                let near: Vec<V> = placed.iter().flat_map(|&(m, at, turn, scale, _)| drawn_voxels(&[AnimalInstance::new(0, at, turn, scale, 1.0, 0)], |_| Some(m), 2)).collect();
+                let clear = (0.4 + 0.05 * reach) * v;
+                for eye in eyes {
+                    for (n, &(q, _)) in points.iter().enumerate() {
+                        let far = eye + (q - eye) * 1.5;
+                        if let Some(seen) = first_drawn(&placed, eye, far) {
+                            let struck = a.struck_along(eye, far, 0.0, v);
+                            table[seen][struck.map_or(0, |s| 1 + s.1 as usize)] += 1;
+                        }
+                        // One past it, aimed a little to the side of a point of it
+                        if n % 7 == 0 {
+                            let w = (q - eye).normalize();
+                            let across = w.cross(&V::z()).try_normalize(1e-6).unwrap_or_else(V::x);
+                            let side = UnitQuaternion::from_axis_angle(&nalgebra::Unit::new_normalize(w), n as f64 * 2.4) * across;
+                            let aim = q + side * (clear + 0.5 * v);
+                            let line = Capsule::new(eye, eye + (aim - eye) * 1.5, 0.0, false);
+                            if near.iter().all(|&p| line.gap(p) > clear) {
+                                past += 1;
+                                past_struck += a.struck_along(line.a, line.b, 0.0, v).is_some() as usize;
+                            }
+                        }
+                    }
+                }
+            }
+            let [body, head, wing] = table;
+            println!(
+                "{look:?}: seen first its body {body:?} (struck as nothing, its body, its head), its head {head:?}, a wing {wing:?}; {past_struck} of {past} past it struck; aloft {aloft}, diving {diving}, banked {banked}, wings up {up} down {down}, headings {ways:04b}"
+            );
+            let all = |r: [usize; 3]| r.iter().sum::<usize>();
+            assert!(aloft >= 10, "{look:?} was in the air only {aloft} times");
+            assert!(all(body) + all(head) > 0, "{look:?} was never shot at");
+            let missed = body[0] + head[0] + wing[0];
+            assert!(missed * 100 <= (all(body) + all(head) + all(wing)) * 2, "{look:?}: {missed} shots through it missed");
+            assert!(body[2] * 100 <= all(body) * 9 && wing[2] * 100 <= all(wing) * 5, "{look:?}: shots at its body or its wings taken as at its head");
+            assert!(head[2] * 100 >= all(head) * 93, "{look:?}: only {} of {} shots at its head taken as at its head", head[2], all(head));
+            assert!(past_struck * 100 <= past, "{look:?}: {past_struck} of {past} shots past it struck it");
+            checked += 1;
+        }
+        assert!(checked >= 29, "{checked}");
+    }
+
+    /// Every jointed boss, through every part of every move it makes, stays inside the ball shots
+    /// are first checked against, see hit_bound(), so none is ever passed by there
+    #[test]
+    fn jointed_bosses_stay_inside_their_bound() {
+        for &look in &crate::rig::KINDS {
+            let mut rig = Rig::new(look, 3).unwrap();
+            let mut moves = vec![(None, Stage::Wind)];
+            for m in crate::bosses::repertoire(look) {
+                for stage in [Stage::Wind, Stage::Act, Stage::Recover] {
+                    moves.push((Some(m), stage));
+                }
+            }
+            let mut furthest = 0.0f64;
+            for (m, stage) in moves {
+                for f in 0..10 {
+                    let mut moment = Moment::still(look);
+                    moment.dt = 1.0 / 30.0;
+                    moment.engaged = true;
+                    moment.doing = m.map(|m| Doing { m, stage, t: f as f64 * 0.1, len: 1.0, held: 0.0 });
+                    rig.step(&moment);
+                    let mut shapes = Vec::new();
+                    jointed(&rig, V::zeros(), UnitQuaternion::identity(), 1.0, &mut shapes);
+                    furthest = shapes.iter().map(|c| c.a.norm().max(c.b.norm()) + c.r).fold(furthest, f64::max);
+                }
+            }
+            // As hit_bound() has it for one as big as it's made
+            let bound = look.reach() * 1.15 + 0.5;
+            assert!(furthest < bound, "{look:?} reaches {furthest:.2} m from its feet, past {bound:.2}");
+        }
+    }
+
     /// A fish is struck on the head at its snout and on its body behind
     #[test]
     fn a_fish_has_a_head_at_its_snout() {
@@ -971,5 +1609,64 @@ mod tests {
         let was = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
         println!("{} skeletons, {} shots: {each:.4} ms a frame, {} hits a frame; {was:.4} ms and {} hits as balls", pack.len(), shots.len(), hits / frames, balls / frames);
         assert!(each < 0.2, "{each:.4} ms a frame");
+    }
+
+    /// What working out where shots strike a jointed boss costs: sixty shots a frame at the
+    /// biggest of them, every one striking it, most where its head and the rest of it meet, as
+    /// the crosshair and a volley at its head would, well under a tenth of a millisecond; and the
+    /// same at the biggest dragon and the biggest of the avians, flying. Run with --ignored
+    /// --nocapture to see it.
+    #[test]
+    #[ignore]
+    fn shots_at_a_jointed_boss_cost_little() {
+        let vpm = 16.0;
+        let world = open_ground(48, 16);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = V::new(24.0, 24.0, 4.0) * vpm;
+        for look in [Look::Warlord, Look::Ironhide, Look::Hoarback, Look::Fenhulk, Look::Ashwing, Look::WorldpyreAncient, Look::Roc] {
+            let at = feet + V::new(0.0, 12.0 + look.reach(), 0.0) * vpm;
+            let mut boss = if look.is_dragon() {
+                crate::dragons::called(look, at + V::new(0.0, 0.0, 6.0) * vpm, feet, 1, vpm, 5)
+            } else if look.is_winged() {
+                crate::avians::called(look, at + V::new(0.0, 0.0, 6.0) * vpm, feet, 1, vpm, 5)
+            } else {
+                Animal::boss(look, at, [1, 2, -1], 5)
+            };
+            boss.face(-std::f64::consts::FRAC_PI_2);
+            for _ in 0..30 {
+                boss.update(&world, &dry, Some(feet), 1.0 / 30.0);
+            }
+            let head = boss.hull(vpm).shapes.iter().filter(|c| c.head).map(|c| (c.a + c.b) * 0.5).next().unwrap();
+            let eye = feet + V::new(0.0, 0.0, 1.6) * vpm;
+            let shots: Vec<(V, V)> = (0..60)
+                .map(|k| {
+                    let aim = head + V::new((k % 8) as f64 - 3.5, 0.0, (k / 8) as f64 - 3.5) * 0.08 * vpm;
+                    (eye, eye + (aim - eye) * 1.5)
+                })
+                .collect();
+            let frames = 500;
+            let t = std::time::Instant::now();
+            let (mut hits, mut heads) = (0, 0);
+            for _ in 0..frames {
+                for &(from, to) in &shots {
+                    if let Some((_, head)) = boss.struck_along(from, to, 0.08 * vpm, vpm) {
+                        hits += 1;
+                        heads += head as usize;
+                    }
+                }
+            }
+            let each = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+            // Beside its capsules alone, as it was
+            let t = std::time::Instant::now();
+            let mut was_heads = 0;
+            for _ in 0..frames {
+                for &(from, to) in &shots {
+                    was_heads += boss.hull(vpm).ray(from, to, 0.08 * vpm).is_some_and(|s| s.1) as usize;
+                }
+            }
+            let was = t.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+            println!("{look:?}, {} shots: {each:.4} ms a frame, {} hits and {} on the head a frame; {was:.4} ms and {} on the head by its capsules alone", shots.len(), hits / frames, heads / frames, was_heads / frames);
+            assert!(each < 0.25, "{look:?}: {each:.4} ms a frame");
+        }
     }
 }
