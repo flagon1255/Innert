@@ -6,7 +6,7 @@ the commit it landed in.
 
 ## Queued
 
-All RUNNING (2026-12-03, "What can we do more", then "Do all"): 20, 21+22 and 26 for AVI, the
+29-32 RUNNING (2026-12-06, asked straight out) for AVI, the main game, then into `finedetail` too. Earlier: all RUNNING (2026-12-03, "What can we do more", then "Do all"): 20, 21+22 and 26 for AVI, the
 main game; 23, 25 and 28 on the prototype branch `finedetail` only, each in a branch of its own
 made from it and folded back into it, never into AVI.
 
@@ -81,6 +81,21 @@ made from it and folded back into it, never into AVI.
       reshaped too, no dotted pattern under overhangs.
     - Sharpness on High and Ultra (higher render scale, better upscale and sharpening) and the fine
       detail near you made cheaper (≈half its 2–6 ms), so it can be on for High.
+
+29. **Moon phases that differ** (2026-12-06, "make moon phases differ"). RUNNING. The moon already
+    goes round 8 nights (daynight.rs), but each night should look and feel clearly different: a
+    visible crescent, half, gibbous, full and new moon in the sky, and night light to match.
+
+30. **No messages when gathering** (2026-12-06, "remove the on screen messages when farming, like
+    Dug Out and etc"). RUNNING. Drop the text rising off the crosshair when gathering ("Dug out",
+    "+8 Wood" and the like, building.rs popups).
+
+31. **Long caves with torches** (2026-12-06, "add caves that stretch for longer periods, they
+    should have some torches too"). RUNNING. Caves that run on a long way underground, lit here
+    and there by torches on their walls.
+
+32. **Brighter road lights** (2026-12-06, "make road lights brighter"). RUNNING. The lamps along
+    the roads (worldgen/roads.rs) give more light.
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
