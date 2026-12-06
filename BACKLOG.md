@@ -6,7 +6,7 @@ the commit it landed in.
 
 ## Queued
 
-29-32 RUNNING (2026-12-06, asked straight out) for AVI, the main game, then into `finedetail` too. Earlier: all RUNNING (2026-12-03, "What can we do more", then "Do all"): 20, 21+22 and 26 for AVI, the
+29-34 RUNNING (2026-12-06, asked straight out, then "continue with all in backlog") for AVI, the main game, then into `finedetail` too. Earlier: all RUNNING (2026-12-03, "What can we do more", then "Do all"): 20, 21+22 and 26 for AVI, the
 main game; 23, 25 and 28 on the prototype branch `finedetail` only, each in a branch of its own
 made from it and folded back into it, never into AVI.
 
@@ -96,6 +96,16 @@ made from it and folded back into it, never into AVI.
 
 32. **Brighter road lights** (2026-12-06, "make road lights brighter"). RUNNING. The lamps along
     the roads (worldgen/roads.rs) give more light.
+
+33. **Soft sounds instead of the bells** (2026-12-06, "remove these, make something else, that is
+    not that horrible to listen", then "soft sounds are the 1 rule"). RUNNING. The bells that
+    aren't bell weapons (the dusk/night warning, the gate and portal being placed, the Censer's
+    Ember Knell, the Nova and Beacon powers, the target-mark chime) replaced by soft, pleasant
+    sounds. Rule from now on: every sound soft.
+
+34. **The loose ends** (2026-12-06, "continue with all in backlog"). RUNNING, all of the list
+    below but the pistol question (asked of the user), the fishing rod and finer models for every
+    creature (new work, not fixes).
 
 Still owed: a quiet-machine frame-time A/B of everything merged since
 2026-11-24.
