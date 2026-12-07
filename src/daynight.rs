@@ -48,6 +48,10 @@ pub const STEP_DEGREES: f64 = 0.4;
 /// Below this, the sinus of how high the sun is, the moon lights the world instead: the sun's light
 /// is gone, and the moon's only just coming in
 const SWAP_Z: f64 = -0.025;
+/// The sun's golden light, and the sinus of how high it is when it's that colour, about seven
+/// degrees: redder below, whiter above
+const SUN_GOLD: [f64; 3] = [1.0, 0.68, 0.38];
+const SUN_GOLD_Z: f64 = 0.12;
 /// The moon's light at its brightest, high in the sky
 const MOONLIGHT: [f64; 3] = [0.050, 0.066, 0.112];
 /// How much brighter the night's shown, as eyes get used to the dark
@@ -155,11 +159,15 @@ fn mix3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-/// The sun's own light with it `z` up, the sinus of how high it is: golden low in the sky, never
-/// quite white, gone once it's set. Has to match what traverse.comp made of it before it was given
-/// it, so the day looks as it did.
+/// The sun's own light with it `z` up, the sinus of how high it is: red-orange as it touches the
+/// horizon, golden for the first and last hours of the day, never quite white, gone once it's set.
+/// Has to match sunColor() in shaders\shafts.comp.
 pub fn sun_light(z: f64) -> [f64; 3] {
-    let color = mix3([1.0, 0.45, 0.2], [1.0, 0.9, 0.78], smoothstep(0.0, 0.65, z));
+    let color = if z < SUN_GOLD_Z {
+        mix3([1.0, 0.42, 0.16], SUN_GOLD, smoothstep(-0.02, SUN_GOLD_Z, z))
+    } else {
+        mix3(SUN_GOLD, [1.0, 0.9, 0.78], smoothstep(SUN_GOLD_Z, 0.65, z))
+    };
     let strength = 2.4 * smoothstep(-0.02, 0.06, z);
     color.map(|c| c * strength)
 }
@@ -191,6 +199,23 @@ pub fn phase_name(phase: f64) -> &'static str {
 /// How much of the sky's daylight there is with the sun `z` up, as daylight() in traverse.comp
 pub fn daylight(z: f64) -> f64 {
     smoothstep(-0.1, 0.25, z)
+}
+
+/// How golden the hour is with the sun `z` up: all of it from just as the sun's up till it's about
+/// ten degrees high, gone by about thirty, so the first and last hours of the day glow and the
+/// middle of it and the night don't. The haze round the sun, the shafts and the colour grade go
+/// by it. Has to match goldenHour() in traverse.comp and shafts.comp.
+pub fn golden(z: f64) -> f64 {
+    smoothstep(-0.03, 0.06, z) * (1.0 - smoothstep(0.15, 0.55, z))
+}
+
+/// How bright the day's shown with the sun high, against with it low: a little less, so rock, sand
+/// and leaves in the full midday sun keep their colour rather than going pale
+pub const MIDDAY_EXPOSURE: f64 = 0.8;
+
+/// How much brighter the day's shown with the sun `z` up, 1 with it low to MIDDAY_EXPOSURE overhead
+pub fn day_exposure(z: f64) -> f64 {
+    1.0 - (1.0 - MIDDAY_EXPOSURE) * smoothstep(0.3, 0.85, z)
 }
 
 /// The sky straight up with the sun `z` up, as skyColor() in traverse.comp has it
@@ -225,6 +250,8 @@ pub struct Sky {
     /// night, 0 by day to 1
     pub exposure: f64,
     pub night: f64,
+    /// How golden the hour is, see golden()
+    pub golden: f64,
     /// Whether the moon's what lights the world
     pub moonlit: bool,
 }
@@ -256,8 +283,9 @@ impl Sky {
             stars: (1.0 - smoothstep(0.0, 0.6, day)) * smoothstep(-0.02, 0.1, -sun.z),
             moon_phase: phase,
             cache_level,
-            exposure: 1.0 + (NIGHT_EXPOSURE - 1.0) * (1.0 - day),
+            exposure: (1.0 + (NIGHT_EXPOSURE - 1.0) * (1.0 - day)) * day_exposure(sun.z),
             night: 1.0 - day,
+            golden: golden(sun.z),
             moonlit,
         }
     }
@@ -380,8 +408,9 @@ impl DayNight {
         let day = daylight(sun.z);
         sky.stars = (1.0 - smoothstep(0.0, 0.6, day)) * smoothstep(-0.02, 0.1, -sun.z);
         sky.moon_shine = 0.0;
-        sky.exposure = 1.0;
+        sky.exposure = day_exposure(sun.z);
         sky.night = 0.0;
+        sky.golden = golden(sun.z);
         sky.moonlit = false;
         let z = zenith(sun.z);
         sky.cache_level = [0, 1, 2].map(|i| (0.3 * sky.key_light[i] + 0.7 * z[i]).max(0.012));
@@ -504,7 +533,7 @@ mod tests {
         // Moonlight's a small part of sunlight, but some
         let luma = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         assert!(luma(midnight.key_light) > 0.04 && luma(midnight.key_light) < 0.05 * luma(noon.key_light));
-        assert!(midnight.exposure > 1.3 &&(noon.exposure - 1.0).abs() < 1e-6 && midnight.night > 0.99 && noon.night < 1e-6);
+        assert!(midnight.exposure > 1.3 && (noon.exposure - MIDDAY_EXPOSURE).abs() < 0.03 && midnight.night > 0.99 && noon.night < 1e-6);
         // The light given over is continuous where the moon takes over from the sun
         let before = Sky::at(sun_angle(SUNSET) + 0.02);
         let after = Sky::at(sun_angle(SUNSET) + 0.06);
@@ -573,6 +602,29 @@ mod tests {
         assert_ne!(cycle.moon_phase(), tonight);
         assert_eq!(phase_name(PI), "Full moon");
         assert_eq!(phase_name(0.0), "New moon");
+    }
+
+    // The hours after sunrise and before sunset are golden, the middle of the day and the night
+    // aren't, and it comes and goes smoothly; the midday sun's shown a little less bright, the low
+    // sun as it was
+    #[test]
+    fn golden_hours() {
+        let at = |hour: f64| Sky::at(sun_angle(hour));
+        for hour in [6.2, 6.6, 18.0, 18.4] {
+            assert!(at(hour).golden > 0.9, "{hour}: {}", at(hour).golden);
+        }
+        for hour in [10.0, 12.25, 14.5, 22.0, 2.0] {
+            assert!(at(hour).golden < 0.02, "{hour}: {}", at(hour).golden);
+        }
+        let mut last = at(SUNRISE - 0.5).golden;
+        // A minute and a bit on the clock, a second or so of real time at dawn
+        for k in 1..=300 {
+            let now = at(SUNRISE - 0.5 + k as f64 * 0.02).golden;
+            assert!((now - last).abs() < 0.08, "jumps at {}", SUNRISE - 0.5 + k as f64 * 0.02);
+            last = now;
+        }
+        assert!((day_exposure(at(6.6).sun.z) - 1.0).abs() < 1e-6 && at(12.25).exposure < 0.9);
+        assert!(DayNight::fixed_sky(0.0, 9.0).golden > 0.99 && DayNight::fixed_sky(0.0, 62.0).golden < 1e-6);
     }
 
     // Setting the time draws it at once, and says so

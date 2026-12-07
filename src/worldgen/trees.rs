@@ -175,8 +175,10 @@ pub(super) fn leafy_holds(shape: &Shape, p: Vec3, depth: f32) -> bool {
 }
 
 /// Which shade of `canopy` the leaves at `p` of a leafy shape are: lighter the further out they
-/// stand and the more they face up, darker in the clefts and underneath, each leaf a shade of its
-/// own, and some of them blossom. `h` is a hash of where it is.
+/// stand and the more they face up, darker in the clefts, each leaf a shade of its own, and some
+/// of them blossom. `h` is a hash of where it is. Underneath they're only a little darker than on
+/// top, as the light that comes through the leaves and down from the sky lights them there, see
+/// leafScatter() in shaders\traverse.comp: the shade is the light's to make, not the leaves'.
 pub(super) fn leafy(shape: &Shape, canopy: Canopy, p: Vec3, h: u32) -> u8 {
     let (out, deep, normal) = outside(shape, p);
     if out < -deep - 0.1 {
@@ -187,7 +189,7 @@ pub(super) fn leafy(shape: &Shape, canopy: Canopy, p: Vec3, h: u32) -> u8 {
         return canopy.speckle;
     }
     let outward = ((out + deep) / (deep + LEAF_OUT)).clamp(0.0, 1.0);
-    let light = normal[2] * 0.7 + outward * 0.9 + (unit(leaf >> 16) - 0.5) * 0.4 + (sprig - 0.5) * 0.3 + (unit(h) - 0.5) * 0.2 - canopy.shade as f32 * 0.3;
+    let light = normal[2] * 0.4 + outward * 0.9 + (unit(leaf >> 16) - 0.5) * 0.4 + (sprig - 0.5) * 0.3 + (unit(h) - 0.5) * 0.2 - canopy.shade as f32 * 0.2;
     if light > 0.8 {
         canopy.tip
     } else if light > 0.2 {
@@ -213,12 +215,90 @@ fn clump(at: Vec3, radius: f32, canopy: Canopy) -> Shape {
     leafy_shape(Shape::sphere(at, radius, canopy.body, AIR, false), canopy)
 }
 
+/// A spray of leaves on a twig reaching out of a clump from `from`, going `dir`, `length` meters:
+/// a few leaves as long as a hand or two, fanned out to either side all along it and one
+/// at its tip, drooping a little and mostly lying flat, so a crown's edge is clusters of leaves
+/// against the sky rather than a smooth bulge, and seen from under it they're whole leaves. The
+/// twig, of `bark` (AIR for none), shows between them.
+fn spray(t: &mut Parts, from: Vec3, dir: Vec3, length: f32, canopy: Canopy, bark: u8, rng: &mut Rng) {
+    // Out to the side or down, never straight up, where its twig would stick up like a spike
+    let level = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+    let dir = if level < 0.3 {
+        let a = rng.range(0.0, TAU);
+        normalize([a.cos(), a.sin(), dir[2].min(0.35)])
+    } else {
+        normalize([dir[0], dir[1], dir[2].min(0.35 * level)])
+    };
+    if bark != AIR {
+        t.wood.push(Shape::wood(from, add(from, scale(dir, length)), 0.035, 0.03, bark));
+    }
+    let mut side = cross(dir, [0.0, 0.0, 1.0]);
+    if dot(side, side) < 1e-4 {
+        side = [1.0, 0.0, 0.0];
+    }
+    let side = normalize(side);
+    let leaves = 2 + (rng.next() * 2.99) as usize;
+    for k in 0..=leaves {
+        let last = k == leaves;
+        let along = if last { 1.0 } else { 0.15 + 0.75 * (k as f32 + rng.range(0.0, 0.6)) / leaves as f32 };
+        let s = if k % 2 == 0 { 1.0 } else { -1.0 };
+        let way = if last { dir } else { add(dir, scale(side, s * rng.range(0.6, 1.2))) };
+        let way = normalize([way[0], way[1], way[2] - rng.range(0.1, 0.4)]);
+        let size = rng.range(0.22, 0.32) * if last { 1.15 } else { 1.0 };
+        let center = add(add(from, scale(dir, length * along)), scale(way, size * 0.45));
+        let facing = normalize(add([0.0, 0.0, 1.0], scale(rng.direction(0.0), 0.5)));
+        let (material, accent) = if rng.next() < 0.25 { (canopy.tip, canopy.body) } else { (canopy.body, canopy.tip) };
+        t.leaves.push(Shape::leaf(center, way, facing, size, size * 0.55, material, accent));
+    }
+}
+
+/// A thin branch hanging out of the underside of a crown, from the end of a limb inside the mass of
+/// leaves there, the limb's last part going from `limb.0` to `limb.1`, going out `out` (level)
+/// about `reach` meters: arching out and drooping more at each of its three bends, with sprays of
+/// leaves along it and hanging from its tip, and never lower than `lowest`, so it's over one's
+/// head; none where the limb's end isn't well over that, as it'd only stick out level. It and the limb's last part go through the solid middles of the leaves, see
+/// Parts::boughs, so its wood is joined to the limb's and it comes down with the tree when felled.
+#[allow(clippy::too_many_arguments)]
+fn hanging(t: &mut Parts, limb: (Vec3, Vec3), out: [f32; 2], reach: f32, lowest: f32, canopy: Canopy, bark: u8, rng: &mut Rng) {
+    if limb.1[2] < lowest + 1.2 {
+        return;
+    }
+    // Never thinner than about three quarters of a voxel, so its voxels stay joined up
+    let (mut p, mut r) = (limb.1, 0.075);
+    t.boughs.push(Shape::wood(limb.0, limb.1, r, r, bark));
+    for i in 0..3 {
+        let f = i as f32 / 3.0;
+        let (ahead, down) = (reach / 3.0 * (1.0 - 0.4 * f), reach / 3.0 * (0.3 + 1.2 * f));
+        let w = rng.range(-0.3, 0.3);
+        let next = [p[0] + (out[0] - out[1] * w) * ahead, p[1] + (out[1] + out[0] * w) * ahead, (p[2] - down).max(lowest)];
+        t.boughs.push(Shape::wood(p, next, r, r * 0.8, bark));
+        r = (r * 0.8).max(0.048);
+        // Past the first bend, where it's out of the leaves, sprays hanging off it
+        if i > 0 {
+            for _ in 0..2 {
+                let at = lerp3(p, next, rng.range(0.3, 1.0));
+                let dir = normalize([out[0] * 0.5 + rng.range(-0.6, 0.6), out[1] * 0.5 + rng.range(-0.6, 0.6), -rng.range(0.2, 0.9)]);
+                let length = rng.range(0.3, 0.5);
+                if at[2] + dir[2] * length > lowest - 0.2 {
+                    spray(t, at, dir, length, canopy, bark, rng);
+                }
+            }
+        }
+        p = next;
+    }
+    // And one hanging from its tip
+    let a = rng.range(0.0, TAU);
+    spray(t, p, normalize([out[0] * 0.4 + a.cos() * 0.3, out[1] * 0.4 + a.sin() * 0.3, -0.8]), (p[2] - lowest + 0.2).clamp(0.2, 0.45), canopy, bark, rng);
+}
+
 /// The pieces of a tree as it's built. Earlier shapes win where they overlap, so the solid middles
 /// of its clumps of leaves go first, so all of the inside of its crown is one material, twigs and
 /// limbs and the leaves of other clumps going through it and all, and needn't be stored voxel by
-/// voxel. Then its wood, then its leaves.
+/// voxel. Then its wood, then its leaves. Before all of them the boughs that hang out of the
+/// crown, see hanging(), which go right through it to the limbs they hang from.
 #[derive(Default)]
 struct Parts {
+    boughs: Vec<Shape>,
     cores: Vec<Shape>,
     wood: Vec<Shape>,
     leaves: Vec<Shape>,
@@ -226,9 +306,10 @@ struct Parts {
 
 impl Parts {
     fn shapes(mut self) -> Vec<Shape> {
-        self.cores.append(&mut self.wood);
-        self.cores.append(&mut self.leaves);
-        self.cores
+        self.boughs.append(&mut self.cores);
+        self.boughs.append(&mut self.wood);
+        self.boughs.append(&mut self.leaves);
+        self.boughs
     }
 
     /// A clump of leaves, see clump(), with its solid middle, as deep as its leaves go and more
@@ -472,9 +553,12 @@ impl Terrain {
     /// A mass of leaves about `radius` meters round `at`, `flat` times as high as it's wide: a big
     /// clump in the middle, in shade, and smaller ones bulging out of it all over its top and
     /// sides, fewer underneath, so its outline is lumpy and there are clefts going deep into the
-    /// shade between them. Twigs of `bark` reach out into some of them, AIR for none.
+    /// shade between them. Twigs of `bark` reach out into some of them, AIR for none. Sprays of
+    /// leaves reach out of most of the clumps on its top and sides and some underneath, see
+    /// spray(), on twigs of `bark` too, rolled on their own so the rest grows as it always did.
     #[allow(clippy::too_many_arguments)]
     fn lobe(&self, t: &mut Parts, at: Vec3, radius: f32, flat: f32, canopy: Canopy, bark: u8, rng: &mut Rng) {
+        let mut more = Rng(hash(rng.0 ^ 0x5b7a));
         let middle = radius * 0.6 * flat.max(0.65);
         if middle > LEAF_IN + 0.2 {
             t.cores.push(Shape::sphere(at, middle - LEAF_IN - 0.04, canopy.inner, AIR, false));
@@ -496,6 +580,12 @@ impl Terrain {
             t.clump(center, size, shade);
             if bark != AIR && rng.next() < 0.35 {
                 t.wood.push(Shape::wood(at, center, (radius * 0.04).max(0.04), 0.03, bark));
+            }
+            if more.next() < if dir[2] > -0.4 { 0.8 } else { 0.35 } {
+                let way = normalize(add(dir, scale(more.direction(0.0), 0.35)));
+                let from = add(center, [way[0] * size * 0.55, way[1] * size * 0.55, way[2] * size * 0.55 * flat]);
+                let length = more.range(0.35, 0.6) * (radius / 1.5).clamp(0.6, 1.0);
+                spray(t, from, way, length, shade, bark, &mut more);
             }
         }
     }
@@ -578,11 +668,18 @@ impl Terrain {
             let angle = spin + (i as f32 + rng.range(-0.25, 0.25)) / limbs as f32 * TAU;
             let dir = normalize([angle.cos(), angle.sin(), rise * rng.range(0.8, 1.2)]);
             let start = lerp3(foot, top, rng.range(low, 1.0));
-            let end = self.limb(&mut t.wood, start, dir, spread * rng.range(0.85, 1.15), radius * 0.6, bark, rng);
+            let length = spread * rng.range(0.85, 1.15);
+            let end = self.limb(&mut t.wood, start, dir, length, radius * 0.6, bark, rng);
             let r = lobe * rng.range(0.85, 1.15);
             let at = add(end, [0.0, 0.0, r * 0.15]);
             highest = highest.max(at[2]);
             self.lobe(&mut t, at, r, flat, canopy, bark.0, rng);
+            // Some with a branch hanging out under it, rolled on its own
+            let mut hang = Rng(hash(rng.0 ^ 0x4a11));
+            if hang.next() < 0.4 {
+                let elbow = add(start, scale(dir, length * 0.55));
+                hanging(&mut t, (elbow, end), [angle.cos(), angle.sin()], r + hang.range(0.8, 1.3), base + 2.8, canopy, bark.0, &mut hang);
+            }
             // Now and then a smaller one partway along the limb
             if rng.next() < along {
                 let mid = add(lerp3(start, end, rng.range(0.45, 0.65)), [0.0, 0.0, r * 0.3]);
@@ -1163,7 +1260,7 @@ impl Terrain {
 
 /// A lump of rock `radii` meters along, across and up from `center`, its long side going `along`
 /// tipped up by `tilt`, lumpy all over, weathered as rock() says, with `moss` on its top
-fn stone(center: Vec3, along: Vec3, radii: Vec3, tilt: f32, moss: u8) -> Shape {
+pub(super) fn stone(center: Vec3, along: Vec3, radii: Vec3, tilt: f32, moss: u8) -> Shape {
     let side = normalize([-along[1], along[0], 0.0]);
     let along = normalize([along[0] * tilt.cos(), along[1] * tilt.cos(), tilt.sin()]);
     let up = cross(along, side);
@@ -1499,6 +1596,43 @@ fn hand_made(land: &str, x: f32, y: f32, base: f32, r: u32) -> Option<Vec<Shape>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Branches hanging out of crowns stay over one's head, all of their wood and nearly all of their
+    /// leaves, their wood goes before every solid middle of leaves so it's joined to the limb, and
+    /// the broad-leaved trees that have them grow the same every time, sprays of leaves and all
+    #[test]
+    fn hanging_branches_over_ones_head() {
+        let canopy = GREENS[0];
+        let mut hung = 0;
+        for r in 0..200u32 {
+            let mut rng = Rng(hash(r));
+            let mut t = Parts::default();
+            t.cores.push(Shape::sphere([0.0, 0.0, 6.0], 0.5, canopy.inner, AIR, false));
+            let (base, lowest) = (0.0, 2.8);
+            let elbow = [rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(4.0, 6.0)];
+            let end = add(elbow, [rng.range(0.5, 2.0), rng.range(-0.5, 0.5), rng.range(0.0, 1.0)]);
+            hanging(&mut t, (elbow, end), [1.0, 0.0], rng.range(1.5, 3.5), base + lowest, canopy, WOOD, &mut rng);
+            assert!(t.boughs.len() == 4 && t.boughs.iter().all(|s| s.material == WOOD));
+            for s in t.boughs.iter().chain(&t.wood) {
+                assert!(s.a[2].min(s.b[2]) >= lowest - 0.3, "wood {:?} to {:?} hanging under {lowest} m", s.a, s.b);
+            }
+            for s in &t.leaves {
+                assert!(s.min[2] >= lowest - 0.7, "leaves hanging down to {} m", s.min[2]);
+            }
+            let shapes = t.shapes();
+            assert_eq!(shapes[0].material, WOOD, "the boughs go first");
+            hung += 1;
+        }
+        assert_eq!(hung, 200);
+        let settings = TerrainSettings { width_m: 16, height_m: 64, voxels_per_meter: 4, seed: 1, grass_tufts: false };
+        let (terrain, _) = generate_terrain(&settings, [0, 0], &RiverCache::default());
+        for r in 0..24u32 {
+            let a = terrain.wild_tree(40.0, 40.0, 30.0, r);
+            let b = terrain.wild_tree(40.0, 40.0, 30.0, r);
+            assert_eq!(a.shapes.len(), b.shapes.len());
+            assert!(a.shapes.iter().zip(&b.shapes).all(|(p, q)| p.a == q.a && p.b == q.b && p.radius_a == q.radius_a && p.material == q.material));
+        }
+    }
 
     /// A hash of the trees, bushes, dead wood and rocks grown at many spots, every number of every
     /// shape of them: so a change to how they're grown, or to where their numbers come from, shows
@@ -1873,7 +2007,7 @@ mod tests {
     fn trees_grow_as_they_did() {
         let h = grown_hash();
         println!("trees grown: {h:016x}");
-        assert_eq!(h, 0x476f_68e3_2e50_48bb, "the trees grown changed");
+        assert_eq!(h, 0x69dd_ecc2_ac00_5ee0, "the trees grown changed");
         let book = TreeBook::default();
         let back: TreeBook = serde_json::from_str(&serde_json::to_string_pretty(&book).unwrap()).unwrap();
         assert_eq!(back, book);

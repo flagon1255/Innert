@@ -238,6 +238,11 @@ impl Terrain {
             t.wood.push(Shape::capsule(elbow, end, r0 * 0.75, r0 * 0.4, bark.0, bark.1, false));
             let r = rng.range(1.25, 1.6) * s.max(0.55);
             self.lobe(&mut t, add(end, [0.0, 0.0, r * 0.2]), r, 0.8, canopy, bark.0, rng);
+            // Some with a branch hanging out under it, rolled on its own, see hanging()
+            let mut hang = Rng(hash(rng.0 ^ 0x4a11));
+            if hang.next() < 0.45 {
+                hanging(&mut t, (elbow, end), out, r + hang.range(0.8, 1.3), base + 2.8, canopy, bark.0, &mut hang);
+            }
             if rng.next() < 0.6 {
                 self.lobe(&mut t, add(elbow, [0.0, 0.0, r * 0.55]), r * rng.range(0.6, 0.75), 0.8, canopy, bark.0, rng);
             }
@@ -276,10 +281,16 @@ impl Terrain {
             let angle = spin + (i as f32 + rng.range(-0.25, 0.25)) / limbs as f32 * TAU;
             let dir = normalize([angle.cos(), angle.sin(), rng.range(0.9, 1.35)]);
             let start = lerp3(foot, top, rng.range(0.6, 0.95));
-            let end = self.limb(&mut t.wood, start, dir, rng.range(2.0, 2.7) * s, radius * 0.5, bark, rng);
+            let length = rng.range(2.0, 2.7) * s;
+            let end = self.limb(&mut t.wood, start, dir, length, radius * 0.5, bark, rng);
             let r = rng.range(1.2, 1.45) * s.max(0.55);
             highest = highest.max(end[2]);
             self.lobe(&mut t, add(end, [0.0, 0.0, r * 0.2]), r, 1.15, canopy, bark.0, rng);
+            let mut hang = Rng(hash(rng.0 ^ 0x4a11));
+            if hang.next() < 0.3 {
+                let elbow = add(start, scale(dir, length * 0.55));
+                hanging(&mut t, (elbow, end), [angle.cos(), angle.sin()], r + hang.range(0.6, 1.0), base + 3.0, canopy, bark.0, &mut hang);
+            }
         }
         let r = rng.range(1.25, 1.45) * s.max(0.55);
         let crown = add(top, [rng.range(-0.3, 0.3) * s, rng.range(-0.3, 0.3) * s, (highest - top[2]) * 0.7 + r * 0.6]);
