@@ -2576,6 +2576,15 @@ impl Game {
         }
     }
 
+    /// Says `message` unless it's showing already, as for what each swing of a tool at the wrong
+    /// thing says: once, not a stack of the same line for every blow
+    pub fn say_once(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        if !self.messages.iter().any(|(m, _)| *m == message) {
+            self.say(message);
+        }
+    }
+
     /// `player` is where the player stands, None while flying. `view` is where the camera is and
     /// which way it looks, and `controls` what the mouse buttons do with a weapon in hand.
     pub fn update(&mut self, world: &World, water: WaterLevel, player: Option<Vector3<f64>>, view: &View, controls: Controls, dt: f64) {
@@ -9368,6 +9377,24 @@ mod tests {
         game.hurt(5.0, at(1.5) + Vector3::new(0.0, 0.0, 8.0), feet, &world, "a blast");
         assert_eq!(game.combat.blamed(), vec![ids[1], ids[0]]);
         assert!(!game.combat.blamed().contains(&ids[2]));
+    }
+
+    /// What a tool swung at the wrong thing says is said once while it's showing, not stacked up
+    /// for every blow, while what's said once in a while still is each time
+    #[test]
+    fn a_tool_at_the_wrong_thing_says_so_once() {
+        let world = World::from_packed_occupancy([8; 3], &[0; 4], AIR);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let mut game = Game::new(&world, &dry, 5, Vector3::new(4.0, 4.0, 4.0));
+        game.messages.clear();
+        for _ in 0..6 {
+            game.say_once("Swing a pickaxe at that, not an axe.");
+        }
+        assert_eq!(game.messages.len(), 1);
+        game.say_once("Swing a shovel at that, not an axe.");
+        game.say("Timber!");
+        game.say("Timber!");
+        assert_eq!(game.messages.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["Swing a pickaxe at that, not an axe.", "Swing a shovel at that, not an axe.", "Timber!", "Timber!"]);
     }
 
     /// The player's body is painted as they painted it, and with the forearms painted the arms

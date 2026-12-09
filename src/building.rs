@@ -1,8 +1,8 @@
 //! Gathering and building as the player does them, see bases.rs and gather.rs: swinging the right
 //! tool at a tree, rock or clay gathers it, an axe, a pickaxe or a shovel, never bare hands, a ring
-//! round the crosshair filling blow by blow till it's done and what it gave rising off it, straight
-//! into the pack. B goes into building, where a click builds the piece picked where the outline
-//! shows, a right click takes down something built and gives it back, R turns it and the wheel or
+//! round the crosshair filling blow by blow till it's done, and what it gave going quietly straight
+//! into the pack, its row in the pack's panel lighting up. B goes into building, where a click
+//! builds the piece picked where the outline shows, a right click takes down something built and gives it back, R turns it and the wheel or
 //! the number keys pick another. E opens and shuts a door. What's looked at says what tool gathers
 //! it, and the first time the player gathers, gets wood, builds or can't afford something, a hint
 //! says what to do next, once in a game.
@@ -31,8 +31,6 @@ const TOOL_REACH_M: f64 = 3.2;
 const SWING_SECONDS: f64 = 0.6;
 /// Seconds how far through something the player got is kept after they stop, should they go on
 const FORGET_SECONDS: f64 = 3.0;
-/// How long what's gathered rises off the crosshair, in seconds
-const POPUP_SECONDS: f64 = 2.0;
 /// How long a hint shows, and how long at least before the next one waiting takes its place
 const HINT_SECONDS: f64 = 12.0;
 const HINT_LEAST_SECONDS: f64 = 4.5;
@@ -92,13 +90,6 @@ struct HintCard {
     age: f64,
 }
 
-/// What's just been gathered, rising off the crosshair: like "+8 Wood", in its colour
-struct Popup {
-    text: String,
-    color: Color32,
-    age: f64,
-}
-
 /// The first of what's carried to build with, always shown in the HUD; the rest of materials::Res
 /// shows once there's any of it
 const ALWAYS: usize = 3;
@@ -125,9 +116,11 @@ pub struct Building {
     since_blow: f64,
     /// What's said under the crosshair about what's looked at, see update_prompt()
     pub(super) prompt: Option<Prompt>,
-    /// What's just been gathered, rising off the crosshair, and how long each of what's carried
-    /// is lit up in the HUD for having just gone up, by materials::Res
-    popups: Vec<Popup>,
+    /// What was last gathered, like "+8 Wood" or "Dug out", for the scripts and tests to say:
+    /// never drawn, gathering going on quietly but for the ring, the sounds and the pack's panel.
+    /// And how long each of what's carried is lit up in that panel for having just gone up, by
+    /// materials::Res
+    last_gathered: String,
     flash: [f64; Res::ALL.len()],
     /// Which of pieces::TABS the pieces are picked from, C going on to the next
     pub tab: usize,
@@ -157,6 +150,24 @@ pub struct Building {
     /// The fires' smoke, embers and crackling, see hearths.rs
     pub(super) fires: crate::hearths::Fires,
     landed: u32,
+}
+
+impl Building {
+    /// `gives` just gathered into the pack, `twice` over with a lucky tool: kept as what was last
+    /// gathered, for the scripts, and what of it's carried lit up a moment in the pack's panel.
+    /// Nothing of it's drawn over the crosshair.
+    fn note_gathered(&mut self, gives: Materials, twice: bool) {
+        let parts = gives.parts();
+        self.last_gathered = if parts.is_empty() { "Dug out".into() } else { parts.iter().map(|(r, n)| format!("+{n} {}", r.name())).collect::<Vec<_>>().join(", ") };
+        if twice {
+            self.last_gathered.push_str(", twice the yield");
+        }
+        for (r, _) in parts {
+            if let Some(i) = Res::ALL.iter().position(|&o| o == r) {
+                self.flash[i] = 1.2;
+            }
+        }
+    }
 }
 
 /// Has to match the push constants in shaders\builds.comp
@@ -501,7 +512,7 @@ impl App {
             return true;
         }
         self.bases.materials.take(used);
-        self.gained(made);
+        self.gained(made, false);
         self.game.say(format!("Smelted {}, burning {} wood.", made.describe(), used.wood));
         self.play_at(audio::Sound::Sear, Some(middle), 0.9, 0.8);
         let origin = Vector3::new(self.world.origin[0] as f64, self.world.origin[1] as f64, 0.0);
@@ -589,18 +600,14 @@ impl App {
     }
 
     /// A tool in hand gathers where each of its blows lands, if it's at what the tool's for, see
-    /// tools.rs; and what's just been gathered rises off the crosshair and fades, and the hints
-    /// come and go. Called each frame after the fighting's moved on, `dt` seconds on.
+    /// tools.rs; and what's carried that's just gone up stays lit a moment, and the hints come
+    /// and go. Called each frame after the fighting's moved on, `dt` seconds on.
     pub(super) fn update_tools(&mut self, dt: f64) {
         let b = &mut self.building;
         b.since_blow += dt;
         if b.since_blow > FORGET_SECONDS {
             b.gathering = None;
         }
-        b.popups.retain_mut(|p| {
-            p.age += dt;
-            p.age < POPUP_SECONDS
-        });
         b.flash = b.flash.map(|f| (f - dt).max(0.0));
         // A hint stays its time, or once it's been read a while, gives way to the next one waiting
         let waiting = b.hints.len() > 1;
@@ -616,7 +623,8 @@ impl App {
         }
         self.building.landed = landed;
         // Not a blow at an animal, which is fought as with any weapon, and only with a tool, at
-        // what it's for; at anything else it says what that needs
+        // what it's for; at anything else it says what that needs, once while it's showing, not
+        // again for every blow
         let Some(gear) = self.game.held_gear().filter(|_| !self.game.has_target() && !self.building.on) else {
             return;
         };
@@ -626,11 +634,11 @@ impl App {
             Ok(target) if target.kind != Yield::Earth => {
                 if let Some(swing) = tools::swing_a(target.kind) {
                     let name = gear.tool.name().to_lowercase();
-                    self.game.say(format!("{swing} at that, not {} {name}.", tools::article(&name)));
+                    self.game.say_once(format!("{swing} at that, not {} {name}.", tools::article(&name)));
                 }
             }
             Ok(_) => {}
-            Err(Some(why)) => self.game.say(why),
+            Err(Some(why)) => self.game.say_once(why),
             Err(None) => {}
         }
     }
@@ -739,15 +747,11 @@ impl App {
         }
     }
 
-    /// What's been gathered into the pack, rising off the crosshair, and the first wood's hint
-    fn gained(&mut self, gives: Materials) {
+    /// What's been gathered into the pack, `twice` over with a lucky tool, and the first wood's
+    /// hint: nothing said of it on the screen, the pack's panel lighting up for it instead
+    fn gained(&mut self, gives: Materials, twice: bool) {
         self.bases.materials.add(gives);
-        for (r, n) in gives.parts() {
-            self.building.popups.push(Popup { text: format!("+{n} {}", r.name()), color: r.color(), age: 0.0 });
-            if let Some(i) = Res::ALL.iter().position(|&o| o == r) {
-                self.building.flash[i] = 1.2;
-            }
-        }
+        self.building.note_gathered(gives, twice);
         if gives.wood > 0 {
             self.hint(Hint::Wood, "Wood", vec!["Wood builds walls, floors, doors, stairs and torches, and feeds a fire.".into(), format!("Press {} to build, and {} there for the tabs of pieces.", bindings::key(Action::Build), bindings::key(Action::NextTab))]);
         }
@@ -811,18 +815,15 @@ impl App {
         }
         let Some(material) = material else { return };
         self.cut(&cut);
-        if twice && !gives.is_empty() {
+        let twice = twice && !gives.is_empty();
+        if twice {
             let again = gives;
             gives.add(again);
-            self.building.popups.push(Popup { text: "Twice the yield!".into(), color: Color32::from_rgb(255, 205, 110), age: 0.0 });
         }
         if gear.perks.smelt {
             gives = crate::materials::smelted(gives);
         }
-        if gives.is_empty() {
-            self.building.popups.push(Popup { text: "Dug out".into(), color: Color32::from_gray(190), age: 0.0 });
-        }
-        self.gained(gives);
+        self.gained(gives, twice);
         self.debris_at((at + origin).into(), material, 5);
     }
 
@@ -882,7 +883,7 @@ impl App {
                     let at = fall.point((s as f64 + 0.5) / 5.0, angle) - origin;
                     self.game.debris(at, &[fall.plan.bark, worldgen::material::DEAD_WOOD, fall.plan.bark], vpm);
                 }
-                self.gained(fall.plan.gives);
+                self.gained(fall.plan.gives, false);
                 continue;
             }
             k += 1;
@@ -1167,9 +1168,9 @@ fn boxed(painter: &egui::Painter, at: Pos2, text: &str, size: f32, color: Color3
     painter.galley(corner, galley, color);
 }
 
-/// What's carried to build with, under the clock, each with what it's for; what a tool does at
-/// what's looked at, under the crosshair, and a ring round it filling as it's gathered, what it gave
-/// rising off it; a first-time hint, at the left; and in building, the pieces to pick from with
+/// What's carried to build with, under the clock, each with what it's for, lit up a moment as it
+/// goes up; what a tool does at what's looked at, under the crosshair, and a ring round it filling
+/// as it's gathered, nothing said over it of what it gave; a first-time hint, at the left; and in building, the pieces to pick from with
 /// what each costs, and the outline of `ghost`, where the one picked would go
 pub fn hud(building: &Building, bases: &Bases, ghost: Option<&Ghost>, gate: Option<bool>, world: &World, ctx: &egui::Context, view: &combat::View) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("building")));
@@ -1258,15 +1259,6 @@ pub fn hud(building: &Building, bases: &Bases, ghost: Option<&Ghost>, gate: Opti
             // Earth's said quieter, there being so much of it, and nothing in it to keep
             boxed(&painter, at, &line, 14.0, Color32::from_white_alpha(185), 80);
         }
-    }
-    // What's just been gathered, rising off the crosshair and fading
-    for (k, popup) in building.popups.iter().enumerate() {
-        let t = (popup.age / POPUP_SECONDS) as f32;
-        let alpha = (1.0 - (t - 0.6).max(0.0) / 0.4).clamp(0.0, 1.0);
-        let grow = 1.0 + 0.25 * (1.0 - (t * 6.0).min(1.0));
-        let at = c + vec2(0.0, -70.0 - 70.0 * t.sqrt() - 40.0 * (building.popups.len() - 1 - k) as f32);
-        let color = Color32::from_rgba_unmultiplied(popup.color.r().saturating_add(60), popup.color.g().saturating_add(60), popup.color.b().saturating_add(60), (255.0 * alpha) as u8);
-        boxed(&painter, at, &popup.text, 30.0 * grow, color, (150.0 * alpha) as u8);
     }
     // The hint showing, at the left, faded in and out
     if let Some(card) = building.hints.front() {
@@ -1861,7 +1853,7 @@ impl App {
                 let swing = !self.building.felling.busy();
                 self.script_controls = combat::Controls { attack: swing, holding: swing, ..Default::default() };
                 if f % 24 == 6 {
-                    println!("frame {frame}: swinging the axe, blows landed {}, {:.0}% through, {}, carrying {:?}", self.game.swings_landed(), self.building.gathering.as_ref().map_or(0.0, |g| g.done * 100.0), self.last_popup(), self.bases.materials);
+                    println!("frame {frame}: swinging the axe, blows landed {}, {:.0}% through, {}, carrying {:?}", self.game.swings_landed(), self.building.gathering.as_ref().map_or(0.0, |g| g.done * 100.0), self.last_gathered(), self.bases.materials);
                 }
             }
             // Once it's falling, seen from off to its side, a shot every few frames as it comes down
@@ -1890,7 +1882,7 @@ impl App {
                     self.shoot_soon("the tree coming down");
                 }
                 if since == 130 {
-                    println!("frame {frame}: carrying {:?}, {}", self.bases.materials, self.last_popup());
+                    println!("frame {frame}: carrying {:?}, {}", self.bases.materials, self.last_gathered());
                     self.building.phase = 2;
                 }
             }
@@ -1917,7 +1909,7 @@ impl App {
                 }
                 self.script_controls = combat::Controls { attack: true, holding: true, ..Default::default() };
                 if f % 48 == 0 {
-                    println!("frame {frame}: struck {:?} with {:?}, {}, carrying {:?}", hit, self.game.held_tool(), self.last_popup(), self.bases.materials);
+                    println!("frame {frame}: struck {:?} with {:?}, {}, carrying {:?}", hit, self.game.held_tool(), self.last_gathered(), self.bases.materials);
                 }
             }
             // What gathering and building say to a new player, see gather_script()
@@ -2164,9 +2156,9 @@ impl App {
         self.game.hold_tool(tool);
     }
 
-    /// What was last gathered, as it rose off the crosshair, for the scripts to say
-    fn last_popup(&self) -> &str {
-        self.building.popups.last().map_or("", |p| p.text.as_str())
+    /// What was last gathered, for the scripts to say, though it isn't drawn
+    fn last_gathered(&self) -> &str {
+        &self.building.last_gathered
     }
 
     /// Looks down at the ground at `at` from a couple of meters off, as a player standing there to
@@ -2193,7 +2185,7 @@ impl App {
     /// See bases_script(): `gather`, played at `--step 0.0333` with `--set gui=1`, as a new player
     /// would first meet gathering and building, a shot of each thing the HUD says: at a tree with a
     /// weapon in hand and then the axe, the ring filling blow by blow and the first hint, the wood
-    /// rising off it and the hint about wood; at bare rock with the pickaxe in hand, and at clay
+    /// going into the pack, nothing rising off the crosshair, and the hint about wood; at bare rock with the pickaxe in hand, and at clay
     /// with it still; then into building, its hint and the pieces with what they cost, and one
     /// picked that can't be afforded
     fn gather_script(&mut self, frame: usize) {
@@ -2205,7 +2197,7 @@ impl App {
         let feet = self.building.spot.unwrap_or(feet);
         let say = |app: &App, what: &str| {
             let card = app.building.hints.front().map_or(String::new(), |c| c.title.clone());
-            println!("frame {frame}: {what}: carrying {:?}, the prompt {:?}, the hint {card:?}, {}", app.bases.materials, app.building.prompt.as_ref().map(|p| (p.kind, &p.tool)), app.last_popup());
+            println!("frame {frame}: {what}: carrying {:?}, the prompt {:?}, the hint {card:?}, {}", app.bases.materials, app.building.prompt.as_ref().map(|p| (p.kind, &p.tool)), app.last_gathered());
         };
         match frame {
             5 => {
@@ -2249,7 +2241,7 @@ impl App {
             f if (50..230).contains(&f) && self.bases.materials.wood > 0 && self.building.phase == 0 => {
                 self.building.phase = 1;
                 say(self, "felled");
-                self.shoot_soon("the wood rising off it");
+                self.shoot_soon("felled, the wood gone into the pack and nothing said over the crosshair");
             }
             230 => {
                 say(self, "the hint after");
@@ -2440,6 +2432,51 @@ mod tests {
         for r in &Res::ALL[..ALWAYS] {
             assert!(!r.uses().is_empty() && r.from().starts_with("swing a"), "{r:?}");
             assert!(!r.from().contains(" G "), "{r:?}");
+        }
+    }
+
+    /// Every piece of text in `shapes`, however deep
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    // Gathering says nothing over the crosshair: what's gathered, a block dug out for nothing and
+    // a lucky tool's twice the yield are only kept for the scripts and light the pack's panel up,
+    // while the ring round the crosshair still fills and says how far through
+    #[test]
+    fn gathering_says_nothing_over_the_crosshair() {
+        let mut building = Building::default();
+        building.note_gathered(Materials::new(8, 0, 0), false);
+        assert_eq!(building.last_gathered, "+8 Wood");
+        assert!(building.flash[0] > 0.0 && building.flash[1] == 0.0);
+        building.note_gathered(Materials::new(0, 4, 0), true);
+        assert_eq!(building.last_gathered, "+4 Stone, twice the yield");
+        assert!(building.flash[1] > 0.0);
+        building.note_gathered(Materials::default(), false);
+        assert_eq!(building.last_gathered, "Dug out");
+        building.gathering = Some(Gathering { key: [0; 3], kind: Yield::Stone, done: 0.5 });
+        let world = World::from_packed_occupancy([64, 64, 64], &vec![0u128; 16 * 16 * 8], worldgen::material::DIRT);
+        let view = combat::View { eye: Vector3::zeros(), rotation: nalgebra::UnitQuaternion::identity(), tan: [1.0, 0.6], vpm: 16.0, speed: 0.0, stride: 0.0 };
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0))), ..Default::default() };
+        let mut bases = Bases::default();
+        bases.materials = Materials::new(8, 4, 0);
+        let out = ctx.run(input, |ctx| hud(&building, &bases, None, None, &world, ctx, &view));
+        let said = texts(&out.shapes);
+        assert!(said.iter().any(|t| t == "50%"), "the ring says how far through: {said:?}");
+        assert!(said.iter().any(|t| t == "Wood") && said.iter().any(|t| t == "8"), "the pack's panel shows the wood: {said:?}");
+        for gathered in ["+8", "+4", "Dug out", "twice", "Twice"] {
+            assert!(!said.iter().any(|t| t.contains(gathered)), "{gathered:?} said over the crosshair: {said:?}");
         }
     }
 
