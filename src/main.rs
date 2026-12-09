@@ -129,6 +129,7 @@ mod worldgen;
 mod guardians;
 /// Fish and sharks as the app has them, see seas.rs
 mod seas;
+mod crowd;
 
 use crate::animals::AnimalInstance;
 use crate::camera::Camera;
@@ -5502,6 +5503,8 @@ impl App {
             ("wade", 1) => self.stand_in_water(0.5, true),
             // Out in the water among the fish, and a shark, see seas.rs
             ("sea", f) => self.sea_step(f),
+            // Things lying all about and a burst going off further off, see crowd.rs
+            ("crowd", f) => self.crowd_step(f),
             ("bucket", 40) => {
                 let depth = |w: &Water| w.raycast(&self.world, eye, look, game::REACH * vpm).map(|(p, _)| w.depth_at(p.x, p.y) / vpm);
                 println!("frame {frame}: water depth where looking {:?} m, bucket {:.2} m³", depth(&self.water), self.game.bucket());

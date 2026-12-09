@@ -75,8 +75,10 @@ pub(crate) fn skin(look: Look) -> Skin {
         // gold bands
         make(LIMESTONE, TEMPLE_DARK, TEMPLE_TEAL, GLOW_ARCANE, GOLD)
     } else {
-        // White cloud, storm grey under it, foam, lightning in its veins, a crystal crown
-        make(FUR_WHITE, FUR_GRAY, FOAM, GLOW_STORM, CRYSTAL)
+        // Thundercloud slate, near black under it, white cloud heaped on top, lightning in its
+        // veins, a crystal crown: dark against a bright sky, so it reads by day, its lightning
+        // standing out on it
+        make(SLATE, OBSIDIAN, FUR_WHITE, GLOW_STORM, CRYSTAL)
     }
 }
 

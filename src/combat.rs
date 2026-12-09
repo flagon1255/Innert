@@ -1859,6 +1859,9 @@ const MOST_REMNANTS: usize = 8;
 const REMNANT_RADIUS: f64 = 1.4;
 /// How many explosions at once are drawn with a ring thrown up round them on the ground
 const MOST_RINGS: usize = 6;
+/// How many big explosions at once, the nearest, are drawn however much else is about, see
+/// other_instances()
+const MOST_FIRST_BLASTS: usize = 12;
 
 /// Which way an explosion at `at` is turned, so no two look the same
 fn blast_yaw(at: Vector3<f64>) -> f64 {
@@ -14680,6 +14683,14 @@ impl Combat {
         self.cap_sparks();
     }
 
+    /// A powder shell's burst at `at`, `radius` meters round, as explode() draws it, hurting nothing
+    /// and leaving no mark: for screenshots of one going off in a busy scene, see src\crowd.rs
+    pub fn burst_for_show(&mut self, at: Vector3<f64>, radius: f64) {
+        let look = Element::look(None);
+        self.blasts.push(Blast { position: at, look, radius, life: 0.45, lifetime: 0.45 });
+        self.sparks(at, 30, 4.0 + radius * 2.5, look, -0.2, 0.8);
+    }
+
     /// A boss falling at `at`, `size` meters round: a burst of light and sparks
     pub fn fell(&mut self, at: Vector3<f64>, size: f64) {
         let holy = Element::look(Some(Element::Holy));
@@ -16011,6 +16022,12 @@ impl Combat {
         (self.first_model + index as u32, &self.models[index])
     }
 
+    /// The models explosions are drawn in, every stage of every look, for tests
+    #[cfg(test)]
+    pub fn blast_models(&self) -> std::ops::Range<u32> {
+        self.first_model + BLASTS as u32..self.first_model + crate::effects::BLAST_RINGS as u32
+    }
+
     /// An arm whose fist holds `grip` round `axis`, its forearm reaching back towards `elbow`, all
     /// in the world. `which` is 0 for the right arm, 1 the left.
     fn arm(&self, which: usize, grip: Vector3<f64>, axis: Vector3<f64>, elbow: Vector3<f64>, vpm: f64) -> AnimalInstance {
@@ -16374,6 +16391,9 @@ impl Combat {
         self.stone_instances(view, out);
         self.bolt_instances(view, out);
         let mut add = |at: Vector3<f64>, instance: AnimalInstance| out.push(((at - view.eye).norm(), instance));
+        // Where to rank something big going on as if it were, for it to be drawn before props and
+        // such lying about nearer: a tenth as far off, as a shot is, see flying_instances()
+        let seen_first = |at: Vector3<f64>| view.eye + (at - view.eye) * 0.1;
         for s in &self.stuck {
             // Sinking away into what it's stuck in as it goes, point first, never just gone, and
             // drawn as moving while it does
@@ -16556,20 +16576,20 @@ impl Combat {
                     let pulse = 1.0 + 0.08 * (self.time * 9.0).sin();
                     let spin = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), self.time * 1.5) * UnitQuaternion::from_axis_angle(&Vector3::x_axis(), self.time * 0.7);
                     let (model, ball) = self.effect_model(SLOT_FIREBALL, Element::look(Some(Element::Holy)));
-                    add(z.position, place(model, ball, MODEL_RES, Vector3::zeros(), z.position, spin, vpm, 0.6 * pulse * grow.max(0.05), MOVING));
+                    add(seen_first(z.position), place(model, ball, MODEL_RES, Vector3::zeros(), z.position, spin, vpm, 0.6 * pulse * grow.max(0.05), MOVING));
                 }
                 // A whirlwind turning fast, a little wider as it goes on
                 ZoneKind::Cyclone => {
                     let turn = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), self.time * 7.0);
                     let (model, twister) = self.model_at(TWISTER);
-                    add(z.position, place(model, twister, MODEL_RES, Vector3::zeros(), z.position, turn, vpm, (0.8 + 0.2 * (age / z.lifetime)) * grow.max(0.05), MOVING));
+                    add(seen_first(z.position), place(model, twister, MODEL_RES, Vector3::zeros(), z.position, turn, vpm, (0.8 + 0.2 * (age / z.lifetime)) * grow.max(0.05), MOVING));
                 }
                 // A crackling ball, jittering
                 ZoneKind::Ball => {
                     let jitter = Vector3::new((self.time * 41.0).sin(), (self.time * 37.0).cos(), (self.time * 29.0).sin()) * 0.05 * vpm;
                     let spin = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), self.time * 11.0);
                     let (model, ball) = self.effect_model(SLOT_FIREBALL, Element::look(Some(Element::Storm)));
-                    add(z.position, place(model, ball, MODEL_RES, Vector3::zeros(), z.position + jitter, spin, vpm, 0.32 * grow.max(0.05), MOVING));
+                    add(seen_first(z.position), place(model, ball, MODEL_RES, Vector3::zeros(), z.position + jitter, spin, vpm, 0.32 * grow.max(0.05), MOVING));
                 }
                 // A boulder rolling along the way it's going
                 ZoneKind::Boulder => {
@@ -16578,7 +16598,7 @@ impl Combat {
                     let rolled = (z.velocity.norm() / vpm) * age / z.radius;
                     let spin = UnitQuaternion::from_axis_angle(&across, -rolled);
                     let (model, boulder) = self.model_at(BOULDER);
-                    add(z.position, place(model, boulder, MODEL_RES, Vector3::zeros(), z.position, spin, vpm, z.radius * 2.3, MOVING));
+                    add(seen_first(z.position), place(model, boulder, MODEL_RES, Vector3::zeros(), z.position, spin, vpm, z.radius * 2.3, MOVING));
                 }
                 // A crescent of light, its horns trailing, once it's been cut loose: glowing
                 // wisps end to end round its curve
@@ -16611,7 +16631,7 @@ impl Combat {
                     let swell = 1.0 + 0.15 * late * (self.time * 30.0).sin().abs();
                     let (model, bomb) = self.effect_model(SLOT_BOMB, Element::look(z.profile.element));
                     let at = z.position + Vector3::new(0.0, 0.0, 0.42 * vpm);
-                    add(at, place(model, bomb, BOMB_RES, Vector3::zeros(), at, UnitQuaternion::from_axis_angle(&Vector3::z_axis(), 0.6), vpm, 3.2 * swell, MOVING));
+                    add(seen_first(at), place(model, bomb, BOMB_RES, Vector3::zeros(), at, UnitQuaternion::from_axis_angle(&Vector3::z_axis(), 0.6), vpm, 3.2 * swell, MOVING));
                 }
                 // Not cut loose or set down yet
                 ZoneKind::Crescent | ZoneKind::Keg => {}
@@ -16619,7 +16639,7 @@ impl Combat {
                 ZoneKind::Orbit => {
                     let spin = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), self.time * 9.0) * UnitQuaternion::from_axis_angle(&Vector3::x_axis(), self.time * 5.0);
                     let (model, bomb) = self.effect_model(SLOT_BOMB, Element::look(z.profile.element));
-                    add(z.position, place(model, bomb, BOMB_RES, Vector3::zeros(), z.position, spin, vpm, 2.6 * grow.max(0.05), MOVING));
+                    add(seen_first(z.position), place(model, bomb, BOMB_RES, Vector3::zeros(), z.position, spin, vpm, 2.6 * grow.max(0.05), MOVING));
                     let hand = view.eye + view.rotation * Vector3::new(0.2, 0.45, -0.3) * vpm;
                     for (at, instance) in self.line_instances(hand, z.position, 0.02, LASH_CHAIN, 0.04) {
                         add(at, instance);
@@ -16692,6 +16712,18 @@ impl Combat {
         // Where things are coming down, a slim line round as far as they reach, see
         // effects::aim_ring()
         for &(at, radius) in &self.marks {
+            // Seen from close by, or from inside it, a big one's drawn finer and thinner, in four
+            // quarters, so it's a line on the ground rather than a broad band, see
+            // effects::AIM_NEAR_FROM; further off, whole, wide enough to read
+            let near = (at - view.eye).xy().norm() < (radius + crate::effects::AIM_NEAR) * vpm;
+            if let Some((index, res)) = crate::effects::aim_arc_for(radius).filter(|_| near) {
+                let (model, arc) = self.model_at(index);
+                for q in 0..4 {
+                    let turn = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), q as f64 * FRAC_PI_2);
+                    add(at, place(model, arc, res, Vector3::zeros(), at, turn, vpm, radius, MOVING).tinted(TINT_LIT).skinned(crate::effects::AIM_SKIN));
+                }
+                continue;
+            }
             let (index, res) = crate::effects::aim_ring_for(radius);
             let (model, ring) = self.model_at(index);
             add(at, place(model, ring, res, Vector3::zeros(), at, UnitQuaternion::identity(), vpm, radius, MOVING).tinted(TINT_LIT).skinned(crate::effects::AIM_SKIN));
@@ -16731,7 +16763,9 @@ impl Combat {
             };
             let (model, shape) = self.model_at(index);
             let spin = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), turn);
-            add(i.position, place(model, shape, res, Vector3::zeros(), i.position, spin, vpm, i.radius * 0.9 * size.max(0.05), MOVING));
+            // What a boss or a power heaves up is what the eye goes to, so it's drawn before props
+            // and such lying about nearer, as if it were a tenth as far off, as a shot is
+            add(seen_first(i.position), place(model, shape, res, Vector3::zeros(), i.position, spin, vpm, i.radius * 0.9 * size.max(0.05), MOVING));
         }
         // What goes off right in front of the eye is drawn smaller, so it doesn't fill the view:
         // full size `reach` meters off, down to `least` of it up close
@@ -16750,6 +16784,13 @@ impl Combat {
         let storm = Element::look(Some(Element::Storm));
         let mut rings = 0;
         let mut extras = Vec::new();
+        // A big one going off is what the eye goes to, however far off, so the nearest
+        // MOST_FIRST_BLASTS of them are drawn before props, sparks and such lying about nearer, as
+        // if a tenth as far off, as a shot is: a cannon's shell bursting 16 m off in a busy fight
+        // was left out. Little puffs, and any more of them, by how near they are like the rest.
+        let mut big: Vec<(f64, usize)> = self.blasts.iter().enumerate().filter(|(_, b)| b.radius >= 0.6).map(|(k, b)| ((b.position - view.eye).norm(), k)).collect();
+        big.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let first: Vec<usize> = big.into_iter().take(MOST_FIRST_BLASTS).map(|(_, k)| k).collect();
         for (k, b) in self.blasts.iter().enumerate().rev() {
             let t = 1.0 - b.life / b.lifetime;
             // A little puff, as a tongue of a wall of fire or a hit's, stays hot, never turning to
@@ -16761,7 +16802,8 @@ impl Combat {
             // Lightning flickers, turning every which way each frame
             let yaw = blast_yaw(b.position) + if b.look == storm { (self.time * 60.0).floor() * 2.4 } else { t * 0.7 };
             let spin = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw);
-            add(b.position, place(model, shape, BLAST_RES, Vector3::zeros(), b.position, spin, vpm, blast_size(b.position, b.radius, swell), MOVING));
+            let key = if first.contains(&k) { seen_first(b.position) } else { b.position };
+            add(key, place(model, shape, BLAST_RES, Vector3::zeros(), b.position, spin, vpm, blast_size(b.position, b.radius, swell), MOVING));
             // Going off by the ground, a ring of what it throws up rolls out over it, settling
             if let Some(&height) = self.blast_floors.get(k)
                 && b.radius >= 1.0

@@ -7,7 +7,7 @@
 //! weapons::effect_models(), see BLASTS and the rest; orb() and bolt() are among them, see
 //! weapons::SLOT_FIREBALL and SLOT_BOLT.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nalgebra::Vector3;
@@ -63,8 +63,11 @@ pub const BONE_SPIKES: usize = TENDRILS + 1;
 /// AIM_RINGS sizes, see aim_ring(): a line a radius 1 round 0, flat, as thin as AIM_LINE whatever
 /// size it's drawn at
 pub const AIM_RING: usize = BONE_SPIKES + 1;
+/// A quarter of a finer, thinner ring for each of the AIM_NEAR_RINGS biggest sizes, drawn four
+/// times round instead of the whole ring where the eye's near it or in it, see aim_arc()
+pub const AIM_ARC: usize = AIM_RING + AIM_RINGS;
 /// How many effect models there are in all
-pub const EFFECT_MODELS: usize = AIM_RING + AIM_RINGS;
+pub const EFFECT_MODELS: usize = AIM_ARC + AIM_NEAR_RINGS;
 pub const STONE_ROUND: f64 = 0.5;
 pub const SLAB_HEIGHT: f64 = 1.6;
 pub const SPEAR_LENGTH: f64 = 1.7;
@@ -1385,6 +1388,63 @@ fn aim_ring(k: usize) -> (Model, Vector3<f64>) {
     (Model { size: [side as u32, side as u32, height as u32], voxels }, Vector3::new(0.0, 0.0, -(AIM_UNDER as f64) / res))
 }
 
+/// Rings from size AIM_NEAR_FROM up, two meters round and more, are drawn finer and thinner where
+/// the eye's within AIM_NEAR meters of their line or inside them, see aim_arc_for(): seen from
+/// close by, the line AIM_LINE wide that reads from afar was a broad red band across the ground.
+/// The line's AIM_NEAR_LINE wide, in voxels AIM_NEAR_VOXEL meters, and reaches AIM_NEAR_UNDER of
+/// them down and AIM_NEAR_OVER up, about as far as the whole rings' do.
+const AIM_NEAR_FROM: usize = 9;
+pub const AIM_NEAR_RINGS: usize = AIM_RINGS - AIM_NEAR_FROM;
+pub const AIM_NEAR: f64 = 4.0;
+pub const AIM_NEAR_LINE: f64 = 0.05;
+const AIM_NEAR_VOXEL: f64 = 1.0 / 40.0;
+const AIM_NEAR_UNDER: usize = 2;
+const AIM_NEAR_OVER: usize = 1;
+
+/// Which model to draw a ring `radius` meters round with from close by, if it's one of those drawn
+/// finer then, see AIM_NEAR_FROM, and its voxels a meter as combat::place() takes them: a quarter
+/// of it, drawn four times turned a quarter round each time, at size `radius`
+pub fn aim_arc_for(radius: f64) -> Option<(usize, f64)> {
+    let (index, _) = aim_ring_for(radius);
+    let k = index - AIM_RING;
+    (k >= AIM_NEAR_FROM).then(|| (AIM_ARC + k - AIM_NEAR_FROM, aim_ring_radius(k) / AIM_NEAR_VOXEL))
+}
+
+/// A quarter of slim aim ring AIM_NEAR_FROM + `k` as it's drawn from close by, see AIM_NEAR_FROM:
+/// from straight out along +x round to +y, the line AIM_NEAR_LINE wide at radius 1 round 0, and
+/// the marks at its quarters halved between the quarters either side, so four of them turned a
+/// quarter round each time make the whole ring, nothing doubled and no gaps. Only a quarter as
+/// it's made in voxels this fine, as a whole ring would take four times the memory, most of it air.
+fn aim_arc(k: usize) -> (Model, Vector3<f64>) {
+    let radius = aim_ring_radius(AIM_NEAR_FROM + k);
+    let res = radius / AIM_NEAR_VOXEL;
+    let half = AIM_NEAR_LINE * 0.5 / radius;
+    let tick = (AIM_TICK * radius).min(AIM_TICK_MOST) / radius;
+    let side = ((1.0 + half) * res).ceil() as usize + 2;
+    let height = AIM_NEAR_UNDER + AIM_NEAR_OVER;
+    let mut voxels = vec![AIR; side * side * height];
+    for y in 0..side {
+        for x in 0..side {
+            let (px, py) = ((x as f64 + 0.5) / res, (y as f64 + 0.5) / res);
+            let r = px.hypot(py);
+            let a = py.atan2(px);
+            if !(0.0..FRAC_PI_2).contains(&a) {
+                continue;
+            }
+            let line = (r - 1.0).abs() <= half;
+            let mark = r <= 1.0 && r >= 1.0 - half - tick && (px.abs() <= half || py.abs() <= half);
+            if line || mark {
+                for z in 0..height {
+                    voxels[x + (y + z * side) * side] = MARBLE;
+                }
+            }
+        }
+    }
+    // Its point, the ring's middle, is the corner of it at 0, 0
+    let middle = side as f64 * 0.5 / res;
+    (Model { size: [side as u32, side as u32, height as u32], voxels }, Vector3::new(middle, middle, -(AIM_NEAR_UNDER as f64) / res))
+}
+
 fn ellipsoid_part(c: [f64; 3], radii: [f64; 3], material: u8) -> crate::animals::Part {
     crate::animals::ellipsoid(c, radii, material)
 }
@@ -1422,6 +1482,9 @@ pub fn models() -> Vec<(Model, Vector3<f64>)> {
     jobs.push(Box::new(bone_spikes));
     for k in 0..AIM_RINGS {
         jobs.push(Box::new(move || aim_ring(k)));
+    }
+    for k in 0..AIM_NEAR_RINGS {
+        jobs.push(Box::new(move || aim_arc(k)));
     }
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
@@ -1514,6 +1577,54 @@ mod tests {
         let bytes: usize = rings.iter().map(|(m, _)| m.voxels.len()).sum();
         println!("{AIM_RINGS} aim rings, {:.2} MB", bytes as f64 / 1e6);
         assert!(bytes < 3_500_000, "the aim rings take {bytes} bytes");
+    }
+
+    /// The rings drawn from close by, four quarters turned a quarter round each time: the line goes
+    /// all the way round exactly that far out with no gaps, is no wider than a little over
+    /// AIM_NEAR_LINE, under half as wide as a whole ring's, and the quarters together stay small;
+    /// rings under two meters round have none, as theirs are thin already
+    #[test]
+    fn near_aim_rings_are_thin_and_whole() {
+        let models = models();
+        assert!(aim_arc_for(1.5).is_none());
+        for radius in [2.4, 3.5, 5.0, 7.5, 10.0, 12.0] {
+            let (index, res) = aim_arc_for(radius).unwrap();
+            let (m, anchor) = &models[index - BLASTS];
+            let side = m.size[0] as usize;
+            let top = (m.size[2] - 1) as usize;
+            let voxel = radius / res;
+            // Where the ring's middle is in the quarter, in its voxels, and whether a point at
+            // `meters` out and `a` round is solid in whichever quarter it falls in
+            let corner = (anchor.x * radius / voxel - side as f64 * 0.5).round();
+            assert_eq!(corner, 0.0, "{radius} m: the middle's at the quarter's corner");
+            let solid = |meters: f64, a: f64| {
+                let (x, y) = (a.cos() * meters / voxel, a.sin() * meters / voxel);
+                // Turned back into the first quarter, a quarter turn at a time
+                let (x, y) = match (x >= 0.0, y >= 0.0) {
+                    (true, true) => (x, y),
+                    (false, true) => (y, -x),
+                    (false, false) => (-x, -y),
+                    (true, false) => (-y, x),
+                };
+                let (x, y) = (x.floor() as i64, y.floor() as i64);
+                x >= 0 && y >= 0 && (x as usize) < side && (y as usize) < side && m.voxels[x as usize + (y as usize + top * side) * side] != AIR
+            };
+            for k in 0..1440 {
+                let a = k as f64 / 1440.0 * TAU;
+                assert!(solid(radius, a), "{radius} m: a gap at {a:.4}");
+                let off = AIM_NEAR_LINE * 1.12 * 0.5 + 1.5 * voxel;
+                assert!(!solid(radius + off, a), "{radius} m: wider than it should be outside at {a:.4}");
+                let quarter = (a / (TAU / 4.0)).round() * TAU / 4.0;
+                if ((a - quarter).abs() * radius) > AIM_NEAR_LINE + 2.0 * voxel {
+                    assert!(!solid(radius - off, a), "{radius} m: wider than it should be inside at {a:.4}");
+                }
+            }
+        }
+        assert!(AIM_NEAR_LINE < 0.5 * AIM_LINE, "not under half as wide as a whole ring's");
+        let arcs = &models[AIM_ARC - BLASTS..AIM_ARC - BLASTS + AIM_NEAR_RINGS];
+        let bytes: usize = arcs.iter().map(|(m, _)| m.voxels.len()).sum();
+        println!("{AIM_NEAR_RINGS} quarters of near aim rings, {:.2} MB", bytes as f64 / 1e6);
+        assert!(bytes < 2_500_000, "the near aim rings take {bytes} bytes");
     }
 
     /// What's on the outside of `model`, by material: the voxels next to air

@@ -62,6 +62,10 @@ const TENTACLES: usize = 2;
 const TENTACLE_PIECES: usize = 7;
 const ARM_ROOT: f64 = 1.7;
 const TENTACLE_ROOT: f64 = 1.75;
+/// How thick round a piece of an arm is where it starts, next to how long it is, and how much of
+/// that it narrows to at its end: about as thick as the next piece starts, see arm_taper()
+const ARM_THICK: f64 = 0.21;
+const ARM_NARROW: f64 = 0.87;
 /// How long its mantle is, and how big round its head, at the kraken's size, in meters
 const MANTLE: f64 = 4.8;
 const HEAD: f64 = 1.2;
@@ -87,18 +91,20 @@ const JET_TURN: f64 = 0.6;
 /// Seconds it takes to die, rearing up with a last cry and sinking away
 pub const THROES: f64 = 2.8;
 
-/// Its models, in order: its mantle, its head, a piece of an arm, and the club at a tentacle's end
+/// Its models, in order: its mantle, its head, a piece of an arm, the club at a tentacle's end, and
+/// the last piece of an arm, tapering to its tip
 const MANTLE_MODEL: usize = 0;
 const HEAD_MODEL: usize = 1;
 const PIECE_MODEL: usize = 2;
 const CLUB_MODEL: usize = 3;
-const PARTS: usize = 4;
+const TIP_MODEL: usize = 4;
+const PARTS: usize = 5;
 
 /// How many models they add after the animals' own, see animals::KRAKEN_MODELS_AT
 pub const MODELS: usize = LOOKS.len() * PARTS;
 
 /// What each of its parts is called, for its model files, see src\assets.rs
-pub const PART_NAMES: [&str; PARTS] = ["mantle", "head", "arm", "club"];
+pub const PART_NAMES: [&str; PARTS] = ["mantle", "head", "arm", "club", "arm_tip"];
 
 /// What it's made of: its skin, its spots and fins, its belly, its eyes, what glows on it, its
 /// suckers, and what crusts it
@@ -811,16 +817,32 @@ fn part_shapes(look: Look, part: usize) -> Vec<Part> {
             p.push(ellipsoid([0.0, 0.0, 0.0], [1.1 * r, 1.05 * r, 0.95 * r], h.skin));
         }
         PIECE_MODEL => {
-            // A piece of an arm along +x, as long as the first of them, suckers under it
+            // A piece of an arm along +x, as long as the first of them, suckers under it: slim,
+            // narrowing along it to as thick as the next piece starts, and rounded where it joins
+            // the piece before, so a bent arm curves rather than kinking in blocks
             let s = ARM_ROOT * k;
             for x in [0.15, 0.45, 0.75] {
-                p.push(ball([x * s, 0.0, -0.2 * s], 0.065 * s, h.sucker));
-                p.push(ball([(x + 0.15) * s, 0.09 * s, -0.17 * s], 0.05 * s, h.sucker));
-                p.push(ball([(x + 0.15) * s, -0.09 * s, -0.17 * s], 0.05 * s, h.sucker));
+                p.push(ball([x * s, 0.0, -0.17 * s], 0.055 * s, h.sucker));
+                p.push(ball([(x + 0.15) * s, 0.08 * s, -0.145 * s], 0.042 * s, h.sucker));
+                p.push(ball([(x + 0.15) * s, -0.08 * s, -0.145 * s], 0.042 * s, h.sucker));
             }
-            p.push(ball([0.5 * s, 0.0, 0.2 * s], 0.06 * s, h.dark));
-            p.push(limb([0.0, 0.0, -0.07 * s], [s, 0.0, -0.06 * s], 0.2 * s, 0.17 * s, h.belly));
-            p.push(limb([0.0, 0.0, 0.0], [s, 0.0, 0.0], 0.25 * s, 0.22 * s, h.skin));
+            p.push(ball([0.5 * s, 0.0, 0.17 * s], 0.05 * s, h.dark));
+            p.push(limb([0.0, 0.0, -0.06 * s], [s, 0.0, -0.05 * s], 0.17 * s, 0.145 * s, h.belly));
+            p.push(ball([0.0, 0.0, 0.0], ARM_THICK * s, h.skin));
+            p.push(limb([0.0, 0.0, 0.0], [s, 0.0, 0.0], ARM_THICK * s, ARM_THICK * ARM_NARROW * s, h.skin));
+        }
+        TIP_MODEL => {
+            // The last piece of an arm, as long as the first, tapering from as thick as a piece
+            // to a point curling up a little at its end, smaller suckers under it
+            let s = ARM_ROOT * k;
+            for x in [0.12, 0.34, 0.56, 0.74] {
+                let r = 0.05 * (1.0 - 0.7 * x);
+                p.push(ball([x * s, 0.0, -0.15 * (1.0 - 0.75 * x) * s], r * s, h.sucker));
+            }
+            p.push(ball([0.0, 0.0, 0.0], ARM_THICK * s, h.skin));
+            p.push(limb([0.0, 0.0, 0.0], [0.6 * s, 0.0, 0.0], ARM_THICK * s, 0.11 * s, h.skin));
+            p.push(limb([0.6 * s, 0.0, 0.0], [0.92 * s, 0.0, 0.04 * s], 0.11 * s, 0.045 * s, h.skin));
+            p.push(limb([0.92 * s, 0.0, 0.04 * s], [1.05 * s, 0.0, 0.12 * s], 0.045 * s, 0.015 * s, h.skin));
         }
         _ => {
             // A tentacle's club: a broad pad of suckers ringed with hooks, tapering to its tip
@@ -933,16 +955,21 @@ impl Body {
             let n = pieces_of(c);
             for j in 0..n {
                 let way = joints[j + 1] - joints[j];
-                let tip = c >= ARMS && j + 1 == n;
+                // A tentacle's club at its end, an arm's tapering tip at its
+                let part = match (c >= ARMS, j + 1 == n) {
+                    (true, true) => CLUB_MODEL,
+                    (false, true) => TIP_MODEL,
+                    _ => PIECE_MODEL,
+                };
                 let scale = length_of(look, c, j) / first;
-                out.push(place(look, if tip { CLUB_MODEL } else { PIECE_MODEL }, joints[j], along(way), scale, vpm));
+                out.push(place(look, part, joints[j], along(way), scale, vpm));
             }
         }
         for r in self.rising.iter().filter(|r| !r.joints.is_empty()) {
             for j in 0..RISING_PIECES {
                 let way = r.joints[j + 1] - r.joints[j];
                 let scale = RISING_ROOT * k * rising_taper(j) / first;
-                out.push(place(look, PIECE_MODEL, r.joints[j], along(way), scale, vpm));
+                out.push(place(look, if j + 1 == RISING_PIECES { TIP_MODEL } else { PIECE_MODEL }, r.joints[j], along(way), scale, vpm));
             }
         }
         for i in &mut out[from..] {
@@ -993,6 +1020,32 @@ mod tests {
             let mut drawn = Vec::new();
             body.instances(vpm, 0, &mut drawn);
             assert!(drawn.len() >= 2 + ARMS * ARM_PIECES && drawn.len() < 90, "{look:?} draws {} pieces", drawn.len());
+        }
+    }
+
+    /// Its arms taper: a piece is no thicker at its end than the next starts, and the last tapers
+    /// to a point, its end a sliver of how thick it starts, rather than ending blunt
+    #[test]
+    fn its_arms_taper_to_their_tips() {
+        let models = &parts_made().0;
+        for (l, look) in LOOKS.iter().enumerate() {
+            // How much of each slice across it along x is solid
+            let across = |m: &Model| -> Vec<usize> {
+                let [sx, sy, sz] = m.size.map(|s| s as usize);
+                (0..sx).map(|x| (0..sy * sz).filter(|&i| m.voxels[x + i * sx] != AIR).count()).collect()
+            };
+            let tip = across(&models[l * PARTS + TIP_MODEL]);
+            let thickest = *tip.iter().max().unwrap();
+            let last = tip.iter().rposition(|&n| n > 0).unwrap();
+            let end = tip[last.saturating_sub(1)..=last].iter().sum::<usize>();
+            // The squid's so small a voxel is much of its arm
+            let much = if *look == Look::Kraken { 10 } else { 3 };
+            assert!(end * much < thickest, "{look:?}'s arm tip ends {end} voxels across, {thickest} at its thickest");
+            // The skin round a piece where it starts and ends, the suckers and spots aside: as thick
+            // as the joint where it starts, narrower at its end
+            let piece = across(&models[l * PARTS + PIECE_MODEL]);
+            let (start, finish) = (*piece.iter().max().unwrap(), piece[piece.iter().rposition(|&n| n > 0).unwrap()]);
+            assert!(finish < start, "{look:?}'s arm piece ends {finish} across, starts {start}");
         }
     }
 

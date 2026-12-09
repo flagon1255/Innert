@@ -45,6 +45,8 @@ const uint MAT_SAND = 4;
 const uint MAT_WATER = 6;
 const uint MAT_FOAM = 21;
 const uint MAT_ICE = 78;
+// Has to match worldgen::material::GLASS
+const uint MAT_GLASS = 90;
 
 // Bounce light only looks this far (in meters) for what it bounces off, which keeps it cheap
 const float BOUNCE_DISTANCE = 12.0;
@@ -750,11 +752,27 @@ struct Hit {
     uint fine;
 };
 
+// Set when a ray traced through water, as the rays towards the sun and the lights are, has gone
+// through glass on its way, see passes(): the light it brings is a little dimmed, see GLASS_SUN
+bool g_through_glass = false;
+// How much of the sun's or a light's light comes through glass into a room
+const float GLASS_SUN = 0.82;
+
+// Whether a ray traced through water, as one towards the sun or a light is, goes on through a
+// voxel of `material`: water, and glass, which lets the light through into rooms
+bool passes(uint material) {
+    if (material == MAT_GLASS) {
+        g_through_glass = true;
+        return true;
+    }
+    return material == MAT_WATER;
+}
+
 // Whether a ray stops at this voxel of a stored brick
 bool brickHit(uint level, uint cell, uvec3 local_coord, bool through_water) {
     if (!brickVoxel(level, cell, local_coord))
     return false;
-    return !through_water || brickMaterial(level, cell, local_coord) != MAT_WATER;
+    return !through_water || !passes(brickMaterial(level, cell, local_coord));
 }
 
 // Has to match sways() in src\worldgen.rs
@@ -1534,7 +1552,10 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
             return false;
             continue;
         }
-        if (empty_distance == 0 && !(through_water && cell == (SOLID_BRICK | MAT_WATER))) {
+        // A brick all of water, or of glass, is gone straight through by what passes() them
+        if (through_water && cell == (SOLID_BRICK | MAT_GLASS))
+        g_through_glass = true;
+        if (empty_distance == 0 && !(through_water && (cell == (SOLID_BRICK | MAT_WATER) || cell == (SOLID_BRICK | MAT_GLASS)))) {
             vec3 p = origin + dir * brick_enter;
             uvec3 coord = uvec3(clamp(ivec3(floor(p)), brick * 8, brick * 8 + 7));
             uint stepped_axis = brick_axis;
@@ -1563,7 +1584,7 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
                             word_at = i >> 5;
                             word = brickWord(level, base + word_at);
                         }
-                        occupied = (word >> (i & 31u) & 1u) != 0 && (!through_water || brickMaterial(level, cell, l) != MAT_WATER);
+                        occupied = (word >> (i & 31u) & 1u) != 0 && (!through_water || !passes(brickMaterial(level, cell, l)));
                     } else {
                         occupied = solid_brick || voxelHit(level, cell, brick, coord, through_water, shift);
                     }
@@ -2409,6 +2430,7 @@ void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool wa
             reach = dist - 0.35 * vpm;
         }
         bool blocked = false;
+        g_through_glass = false;
         if (shadows) {
             Hit blocker;
             uint steps = 0;
@@ -2421,11 +2443,14 @@ void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool wa
             blocked = trace(o, d, true, reach, blocker, steps);
             g_detail = false;
         }
+        // Through a window, a little dimmed, see passes()
+        float pane = g_through_glass ? GLASS_SUN : 1.0;
         if (q == -2)
-        reaches = blocked ? 0 : 1;
+        reaches = blocked ? 0 : pane;
         else if (q == -1)
         through.x = blocked ? 0 : through.x;
         else if (!blocked) {
+            lit *= pane;
             if (is_moving)
             moving += lit;
             else
@@ -2460,9 +2485,10 @@ const float BLADE_HEIGHT = 0.45;
 
 // Has to match worldgen::material::CLAY_BANK
 const uint MAT_CLAY = 89;
-// Has to match worldgen::material::GLASS. What's seen through glass, through as many voxels of it
-// as GLASS_PANES at most, is tinted by GLASS_TINT for each, and the sky's mirrored in its face.
-const uint MAT_GLASS = 90;
+// What's seen through glass, MAT_GLASS, through as many voxels of it as GLASS_PANES at most, is
+// tinted by GLASS_TINT for each, and the sky's mirrored in its face. Bounce light goes through it
+// the same way, see shadeSecondary(), and the sun's and the lights' through it a little dimmed,
+// see GLASS_SUN.
 const uint GLASS_PANES = 4;
 const vec3 GLASS_TINT = vec3(0.86, 0.94, 0.93);
 vec3 g_glass_tint = vec3(1);
@@ -3030,10 +3056,33 @@ vec3 cosineDirection(vec3 normal, inout uint seed) {
 float g_far_sun = -1;
 
 // Single-bounce shading for reflections and bounce light
+vec3 shadeHit(vec3 origin, vec3 dir, bool include_sun, float max_distance, bool solid, Hit hit);
+
 vec3 shadeSecondary(vec3 origin, vec3 dir, bool include_sun, float max_distance) {
     Hit hit;
     uint steps = 0;
-    if (!trace(origin, dir, false, max_distance, hit, steps)) {
+    // Glass is seen through here too, as it is straight on, see shadeSurface(): so the sky's light
+    // bounces in through a window, a little tinted, rather than off the dark inside of its pane.
+    // The one call to trace() in the loop.
+    vec3 pane = vec3(1);
+    float through = 0;
+    bool solid;
+    for (uint k = 0;; k++) {
+        solid = trace(origin + dir * through, dir, false, max_distance - through, hit, steps);
+        hit.t += through;
+        if (!solid || hit.level == ANIMAL || k >= GLASS_PANES || hitMaterial(hit) != MAT_GLASS)
+        break;
+        vec3 inv = clamp(1 / dir, vec3(-FLT_MAX), vec3(FLT_MAX));
+        vec3 out_t = max((voxelPoint(hit, vec3(0)) - origin) * inv, (voxelPoint(hit, vec3(1)) - origin) * inv);
+        through = min(out_t.x, min(out_t.y, out_t.z)) + 0.02;
+        pane *= GLASS_TINT;
+    }
+    return pane * shadeHit(origin, dir, include_sun, max_distance, solid, hit);
+}
+
+// What shadeSecondary() sees along its ray, `hit` if it's `solid`
+vec3 shadeHit(vec3 origin, vec3 dir, bool include_sun, float max_distance, bool solid, Hit hit) {
+    if (!solid) {
         // Out of reach without hitting anything. Down under the ground, in a cave or a great
         // cavern, that's more of the dark, not the sky.
         if (max_distance < FLT_MAX) {
@@ -3095,6 +3144,14 @@ vec3 waterScatter() {
     return mix(vec3(0.02, 0.14, 0.15), vec3(0.08, 0.004, 0.006), view.realm.w) * (sunColor() * 0.5 + ambientLight(vec3(0, 0, 1)));
 }
 
+// The light something swimming under the water is lit by from all round, besides the sun straight
+// on it: the sun's and the sky's light scattered about in the water, most from above, tinted as the
+// water tints it, so a fish's flanks and belly aren't dark against the bright water round it
+vec3 swimmerLight(vec3 normal) {
+    vec3 around = sunColor() * max(pc.sun_direction.z, 0) * 0.35 + ambientLight(vec3(0, 0, 1)) * 0.6;
+    return around * mix(vec3(0.5, 0.85, 0.85), vec3(0.7, 0.12, 0.12), view.realm.w) * (0.65 + 0.35 * normal.z);
+}
+
 float waterFresnel(vec3 dir, vec3 normal) {
     return 0.02 + 0.98 * pow(1 - max(dot(-dir, normal), 0), 5);
 }
@@ -3114,6 +3171,9 @@ vec3 openSeaBelow(vec3 dir) {
     vec3 seabed = sand * (sunColor() * max(pc.sun_direction.z, 0) + ambientLight(up) * 0.6 + (lava ? vec3(1.2) : vec3(0))) * transmittance;
     return seabed * transmittance + waterScatter() * (1 - transmittance);
 }
+
+// The faint glow of the night sky lying over water, see shadeWater()
+const vec3 NIGHT_WATER = vec3(0.014, 0.022, 0.042);
 
 // Every kind of water is shaded here, so the shader holds only one copy of the rays it takes.
 // Clear water: a reflection on top of the refracted view of whatever is under it, or with
@@ -3161,12 +3221,23 @@ vec3 shadeWater(vec3 dir, vec3 pos, vec3 normal, bool open_sea, Hit voxel, float
         uint material = hitMaterial(hit);
         vec3 albedo = hitAlbedo(hit, material);
         vec3 transmittance = waterTransmittance(hit.t);
+        // A fish lit all round by the light in the water, see swimmerLight(), and glowing as its
+        // kind does
+        bool swims = hit.level == ANIMAL;
+        vec3 glow = (swims ? tintAnimal(hit, albedo) : vec3(0)) + emission(material);
+        vec3 fill = ambientLight(hit.normal) * 0.6 + (swims ? swimmerLight(hit.normal) : vec3(0));
         // Sunlight reaching the bottom crossed about as much water as the view does
-        vec3 lit = (albedo * (on_bottom + ambientLight(hit.normal) * 0.6) + emission(material)) * transmittance;
+        vec3 lit = (albedo * (on_bottom + fill) + glow) * transmittance;
         refraction = lit * transmittance + scatter * (1 - transmittance);
     }
 
     vec3 color = mix(refraction, reflection, fresnel);
+    // By night the water's own faint sheen: the starlit sky's glow lying over it, more at a low
+    // angle and on the ripples that catch it, so a lake still shows on a dark night and not only
+    // where the moon's mirrored in it. The moonlight itself is the moon's, see src\daynight.rs.
+    float dark = 1 - daylight();
+    if (dark > 0)
+    color += NIGHT_WATER * dark * (0.5 + 0.5 * fresnel) * (0.7 + 0.3 * clamp(mirrored.z * 2.0, 0, 1));
     if (white) {
         float flow = foamFlow(voxel);
         // Darker streaks in falling water are where it's less churned up, so they're bluer
@@ -3696,8 +3767,14 @@ vec3 shadeUnderwater(vec3 origin, vec3 dir, inout uint steps, out float distance
     vec3 color;
     float path;
     if (trace(origin, dir, true, FLT_MAX, hit, steps)) {
-        vec3 albedo = realmAlbedo(hit, hitMaterial(hit));
-        color = albedo * (sunColor() * sunLight(faceCenter(hit), hit.normal) + ambientLight(hit.normal) * 0.6);
+        uint material = hitMaterial(hit);
+        vec3 albedo = realmAlbedo(hit, material);
+        // A fish, or whatever else swims, lit all round by the light the water scatters, see
+        // swimmerLight(), and glowing as its kind does
+        bool swims = hit.level == ANIMAL;
+        vec3 glow = (swims ? tintAnimal(hit, albedo) : vec3(0)) + emission(material);
+        vec3 fill = ambientLight(hit.normal) * 0.6 + (swims ? swimmerLight(hit.normal) : vec3(0));
+        color = albedo * (sunColor() * sunLight(faceCenter(hit), hit.normal) + fill) + glow;
         path = hit.t;
         distance = hit.t;
     } else {

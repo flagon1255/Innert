@@ -166,22 +166,24 @@ pub fn pieces(look: Look) -> Vec<Vec<Part>> {
                 let (mut from, to) = (point(w[0]), point(w[1]));
                 from[0] += wobble * a.sin();
                 from[1] -= wobble * a.cos();
-                b.push(limb(from, to, 0.035, 0.03, glow));
+                // Thick enough to read by day, bright on the dark cloud
+                b.push(limb(from, to, 0.058, 0.046, glow));
             }
         }
-        b.push(ball([0.0, 0.0, 0.84], 0.09, extra));
+        b.push(ball([0.0, 0.0, 0.84], 0.12, extra));
         b.push(ellipsoid([0.0, 0.0, -0.22], [0.86, 0.86, 0.62], AIR));
         b.push(ellipsoid([0.0, 0.0, -0.16], [0.9, 0.9, 0.7], dark));
+        // White cloud heaped over its top, slate lower down
         for k in 0..11 {
             let a = k as f64 * 2.3;
             let t = 0.35 + 0.8 * ((k * 7) % 11) as f64 / 11.0;
             let at = [a.cos() * t.sin() * 0.95, a.sin() * t.sin() * 0.95, t.cos() * 0.8];
-            b.push(ball(at, 0.17 + 0.05 * (k % 3) as f64, if k % 4 == 0 { accent } else { body }));
+            b.push(ball(at, 0.17 + 0.05 * (k % 3) as f64, if t < 0.8 { accent } else { body }));
         }
         b.push(ellipsoid([0.0, 0.0, 0.0], [1.0, 1.0, 0.82], body));
         // Its heart, under the bell, lightning in a cloud, and arms frilled with foam hanging off it
         let h = &mut out[HEART];
-        h.push(ball([0.0, 0.0, -0.22], 0.2, glow));
+        h.push(ball([0.0, 0.0, -0.22], 0.26, glow));
         for k in 0..4 {
             let a = k as f64 / 4.0 * TAU + 0.4;
             let end = [a.cos() * 0.2, a.sin() * 0.2, -0.85];
@@ -189,11 +191,11 @@ pub fn pieces(look: Look) -> Vec<Vec<Part>> {
             h.push(limb([a.cos() * 0.08, a.sin() * 0.08, -0.32], end, 0.08, 0.03, accent));
         }
         h.push(ball([0.0, 0.0, -0.28], 0.27, dark));
-        // A frill of cloud round its rim, scalloped
+        // A frill of cloud round its rim, scalloped, beaded with lightning, so its rim shows
         let f = &mut out[FRILL];
         for k in 0..16 {
             let a = k as f64 / 16.0 * TAU;
-            f.push(ball([a.cos() * 1.0, a.sin() * 1.0, -0.06], 0.13, if k % 2 == 0 { dark } else { accent }));
+            f.push(ball([a.cos() * 1.0, a.sin() * 1.0, -0.06], 0.13, [dark, glow, dark, accent][k % 4]));
         }
         hoop(f, [0.0, 0.0, -0.02], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.98, 0.06, 24, dark, (0, AIR));
         // Its tendrils, storm grey, beaded with light, the tips glowing
