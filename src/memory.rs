@@ -120,25 +120,33 @@ pub struct Plan {
     pub bricks: usize,
     /// Entries in the light cache, see LIGHT_CACHE_WORDS in main.rs
     pub light_cache_entries: u64,
+    /// And words to each of them, LIGHT_CACHE_WORDS or TERRAIN_LIGHT_CACHE_WORDS
+    pub light_cache_words: u64,
     /// What the graphics card has for the game, in bytes, if it could say
     pub budget: Option<u64>,
 }
 
 /// How the graphics card's memory is shared out, for `budget` bytes of it, None if unknown, with a
 /// piece of the landscape `wanted_m` wide wanted, `height_m` tall at `vpm` voxels a meter, and
-/// `render` bytes for what's rendered into at the usual render scale: the widest piece that fits
-/// beside the rest, and no wider than wanted, or the narrowest there is. There's only ever the
-/// one, moving on a strip at a time.
-pub fn plan(budget: Option<u64>, wanted_m: u32, height_m: u32, vpm: u32, render: u64) -> Plan {
+/// `render` bytes for what's rendered into at the usual render scale, and `cache_words` words to
+/// each entry of the light cache: the widest piece that fits beside the rest, and no wider than
+/// wanted, or the narrowest there is. There's only ever the one, moving on a strip at a time.
+pub fn plan(budget: Option<u64>, wanted_m: u32, height_m: u32, vpm: u32, render: u64, cache_words: u64) -> Plan {
     // Nor wider than the card can hold at all, see bindable()
     let narrowest = *WIDTHS_M.last().unwrap();
-    let width = |width_m: u32, budget: Option<u64>| Plan { width_m, bricks: piece_bricks(width_m, vpm), light_cache_entries: light_cache_entries(budget.unwrap_or(u64::MAX)), budget };
+    let width = |width_m: u32, budget: Option<u64>| Plan {
+        width_m,
+        bricks: piece_bricks(width_m, vpm),
+        light_cache_entries: light_cache_entries(budget.unwrap_or(u64::MAX)),
+        light_cache_words: cache_words,
+        budget,
+    };
     let Some(budget) = budget else {
         let width_m = if bindable(wanted_m, height_m, vpm) { wanted_m } else { WIDTHS_M.iter().copied().find(|&w| w <= wanted_m && bindable(w, height_m, vpm)).unwrap_or(narrowest) };
         return width(width_m, None);
     };
     let light_cache_entries = light_cache_entries(budget);
-    let fixed = OTHERS + render + light_cache_entries * crate::LIGHT_CACHE_WORDS * 4;
+    let fixed = OTHERS + render + light_cache_entries * cache_words * 4;
     let room = (budget as f64 * PLANNED) as u64;
     let fits = |width: u32| piece_bytes(width, height_m, vpm) + fixed <= room;
     let width_m = WIDTHS_M.iter().copied().filter(|&w| w <= wanted_m && bindable(w, height_m, vpm)).find(|&w| fits(w)).unwrap_or(narrowest);
@@ -155,10 +163,13 @@ mod tests {
     fn smaller_cards_see_less_far() {
         let render = 110 << 20;
         // What Windows gave the game on a 6 GB card, and about what it'd give on 4 and 2 GB ones
-        let six = plan(Some(5152 << 20), 224, 64, 16, render);
-        let four = plan(Some(3 * GB + GB / 2), 224, 64, 16, render);
-        let two = plan(Some(2 * GB), 224, 64, 16, render);
+        // The bigger cards with smooth light on rock and ground, as High and Medium have it, the
+        // 2 GB one without, as Low has it
+        let six = plan(Some(5152 << 20), 224, 64, 16, render, crate::TERRAIN_LIGHT_CACHE_WORDS);
+        let four = plan(Some(3 * GB + GB / 2), 224, 64, 16, render, crate::TERRAIN_LIGHT_CACHE_WORDS);
+        let two = plan(Some(2 * GB), 224, 64, 16, render, crate::LIGHT_CACHE_WORDS);
         assert_eq!(six.width_m, 224);
+        assert_eq!((two.light_cache_words, six.light_cache_words), (crate::LIGHT_CACHE_WORDS, crate::TERRAIN_LIGHT_CACHE_WORDS));
         // With only the one piece, a 4 GB card has room for all of it, and a 2 GB one for far more
         // than the 128 m it had when moving on took two
         assert_eq!(four.width_m, 224, "{four:?}");
@@ -180,13 +191,13 @@ mod tests {
         assert!(bricks_bytes(224, 16) <= most);
         assert!((1_450_000 + worldgen::SPARE_BRICKS as u64) * worldgen::BRICK_WORDS as u64 * 4 <= most);
         assert!(bindable(224, 64, 16));
-        assert_eq!(plan(None, 224, 64, 16, 0).width_m, 224);
+        assert_eq!(plan(None, 224, 64, 16, 0, crate::LIGHT_CACHE_WORDS).width_m, 224);
         assert!(most_bricks() >= 1_450_000 + worldgen::SPARE_BRICKS);
     }
 
     #[test]
     fn never_wider_than_wanted() {
-        assert_eq!(plan(Some(16 * GB), 160, 64, 16, 0).width_m, 160);
-        assert_eq!(plan(None, 224, 64, 16, 0).width_m, 224);
+        assert_eq!(plan(Some(16 * GB), 160, 64, 16, 0, crate::LIGHT_CACHE_WORDS).width_m, 160);
+        assert_eq!(plan(None, 224, 64, 16, 0, crate::LIGHT_CACHE_WORDS).width_m, 224);
     }
 }

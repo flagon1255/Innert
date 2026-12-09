@@ -6,104 +6,30 @@ the commit it landed in.
 
 ## Queued
 
-29-34 RUNNING (2026-12-06, asked straight out, then "continue with all in backlog") for AVI, the main game, then into `finedetail` too. Earlier: all RUNNING (2026-12-03, "What can we do more", then "Do all"): 20, 21+22 and 26 for AVI, the
-main game; 23, 25 and 28 on the prototype branch `finedetail` only, each in a branch of its own
-made from it and folded back into it, never into AVI.
+29-34 PAUSED (2026-12-06, "stop"): their agents were stopped part way, nothing merged; the unfinished work is in worktrees moonlamps, quietgather, longcaves, softsounds, lightfixes and smallfixes, waiting for the user's call. Items 20-28 are done and in AVI, see Done.
 
-20. **Wind very soft** (2026-11-29, "Wind sounds must be very soft"). The ambient wind
-    (Sound::Wind, a looping bed in audio.rs) turned well down, so it's barely there.
-
-21. **Headshots are critical hits** (2026-11-29, "make headshots do critical"). A shot or blow
-    landing on a creature's head counts as a critical (its weapon's critDamage), with the crit's
-    look and sound; needs a head region per creature.
-
-22. **Hitboxes that miss: a skeleton's head shot through** (2026-11-29, "also check some coliision
-    boxesfor npc, i shot a skeelton to head, and i passed thorugh"). Check projectile and blow hit
-    tests against every NPC kind's drawn shape (heads, limbs, tall or thin ones like skeletons):
-    today hits test a sphere at body().1 round center(), which can miss heads. Pairs with 21.
-
-23. **Golden-hour light** (2026-11-29, a screenshot of John Lin's engine: a backlit forest with sun
-    shafts, "How we can achieve this"). Waiting for go. Cheap: light through backlit leaves, warmer
-    and stronger shafts at low sun, bright haze round the sun, soft bloom and a warm grade; then
-    denser undergrowth placed by light as a second, costlier job.
-
-24. **Fine detail near the camera** (2026-11-29, "Could we somehow increase voxels ?", then a
-    screenshot of sculpted rocks, leaf shapes and bark, "detail like this"). PROTOTYPE DONE (2026-12-03), waiting for the user's call; not merged. Smooth shading ≈+0.1–0.7 ms on Medium, fine detail near you ≈+2–4 ms Medium, +4–6 ms High; the gap to the reference is now mostly rock shapes and colour, not light. In
-    `finedetail`: the world stays 16 voxels per metre; within ~30 m chosen materials (rock, leaves
-    first) are split into 4×4×4 sub-voxels (64 per metre) made from the coarse voxel, its material
-    and noise, fading out with distance, off on Low. The whole world at 32 per metre was ruled out
-    (≈6 GB of voxels, past a GTX 960 and the RTX 4050). Prototype first, the user judges look and
-    cost before it goes wider.
-    - Rounder ground (2026-11-29, "But ground is a lot more rounder", "I mean in the screenshot,the
-      ground is not so blocky, its round more", "in pictures"): near the camera the ground's
-      sub-voxels follow a smoothed surface, so steps become slopes; everywhere, smooth shading
-      normals from the neighbourhood so terraces don't band (built blocks stay crisp). Added to the
-      `finedetail` prototype.
-
-25. **Grass easier on the eyes** (2026-11-29, "grass, would it be possible to make it less noisy for
-    eyes?"). Waiting for go. The tufts flicker and speckle, worst at a distance and when moving.
-    Ideas to try and compare on screenshots: calmer colour variation (fewer bright and dark
-    single-voxel blades), tufts thinning and blending into the ground colour with distance, less
-    sway or flicker in the far grass, steadier temporal accumulation on grass so it doesn't shimmer;
-    keep the near grass lively. Check FPS, which should only improve.
-    - And the wind gusts (2026-11-29, "also the wind gusts"): the gusts that sweep through the grass
-      and leaves gentler and slower, fewer and softer waves, so they don't flicker across the view.
-      (The gust *sound* is item 20, the wind very soft.)
-    - The real complaint (2026-11-29, "Grass just wirping, trees too"): the wind sway makes grass
-      *and* trees look like they're warping, the voxels sliding and bending as the gusts pass.
-      Make the sway subtle and coherent (whole tufts and branches leaning a little, no rippling
-      distortion through the voxels), much less of it in the distance, and check the "Wind in
-      the Leaves" setting's default; consider off, or a gentle mode, by default.
-
-26. **Gathering only with tools, not with G** (2026-11-29, "gathering should be only done with tools,
-    and not with G"). Waiting for go. Today holding G gathers from trees, rocks and clay, bare
-    hands working (tools 2–4× faster). Instead: gather by swinging the right tool (axe on trees,
-    pickaxe on rock, shovel on clay and dirt) with the normal attack; no G gather, and no bare-hand
-    gathering. Update the Controls window, hints, readme and tests; check starting kits give a
-    tool so a new player can still begin, and that felling trees still works.
-
-27. **Rock shapes and colour like the reference** (2026-12-03, "would we need to change the graphics
-    pipeline completely for that exact graphic", then "Ok"). PROTOTYPE DONE (2026-12-03) and folded into
-    `finedetail` (merge 0c3a4e67, 503 tests pass); not in AVI. Rock shapes and colour cost under
-    0.1 ms a frame, worldgen 10–30% slower, 6–8% more bricks; old saves' rock moves. What it does: rock carved in 3D (boulders, overhangs, lumps instead of stripes and
-    terraces) and rock colour flowing across many voxels instead of one shade per block. Still 16
-    voxels per metre; frame times, worldgen time and memory measured; side-by-sides with the
-    reference. All of it stays on the `finedetail` branch, not AVI ("Just on another branch tho, on
-    the same that we did current"): `rockshapes` is folded into `finedetail` when done. On
-    `finedetail`, smooth ground and smooth light on rock and ground go on by default (fine detail near
-    you stays an opt-in).
-
-28. **More toward the reference** (2026-12-03, "What can we do more", then "Do all"). On the
-    `finedetail` prototype branch, each part in its own branch made from it:
-    - Leaves: light glowing through them, sky light under crowns instead of dark undersides,
-      fuller, brighter crowns in leaf-shaped clusters, some hanging branches.
-    - Rock, round two: deeper brown in shade, moss and dirt on ledges and tops, gentle rocky hills
-      reshaped too, no dotted pattern under overhangs.
-    - Sharpness on High and Ultra (higher render scale, better upscale and sharpening) and the fine
-      detail near you made cheaper (≈half its 2–6 ms), so it can be on for High.
-
-29. **Moon phases that differ** (2026-12-06, "make moon phases differ"). RUNNING. The moon already
+29. **Moon phases that differ** (2026-12-06, "make moon phases differ"). PAUSED. The moon already
     goes round 8 nights (daynight.rs), but each night should look and feel clearly different: a
     visible crescent, half, gibbous, full and new moon in the sky, and night light to match.
 
 30. **No messages when gathering** (2026-12-06, "remove the on screen messages when farming, like
-    Dug Out and etc"). RUNNING. Drop the text rising off the crosshair when gathering ("Dug out",
+    Dug Out and etc"). PAUSED. Drop the text rising off the crosshair when gathering ("Dug out",
     "+8 Wood" and the like, building.rs popups).
 
 31. **Long caves with torches** (2026-12-06, "add caves that stretch for longer periods, they
-    should have some torches too"). RUNNING. Caves that run on a long way underground, lit here
+    should have some torches too"). PAUSED. Caves that run on a long way underground, lit here
     and there by torches on their walls.
 
-32. **Brighter road lights** (2026-12-06, "make road lights brighter"). RUNNING. The lamps along
+32. **Brighter road lights** (2026-12-06, "make road lights brighter"). PAUSED. The lamps along
     the roads (worldgen/roads.rs) give more light.
 
 33. **Soft sounds instead of the bells** (2026-12-06, "remove these, make something else, that is
-    not that horrible to listen", then "soft sounds are the 1 rule"). RUNNING. The bells that
+    not that horrible to listen", then "soft sounds are the 1 rule"). PAUSED. The bells that
     aren't bell weapons (the dusk/night warning, the gate and portal being placed, the Censer's
     Ember Knell, the Nova and Beacon powers, the target-mark chime) replaced by soft, pleasant
     sounds. Rule from now on: every sound soft.
 
-34. **The loose ends** (2026-12-06, "continue with all in backlog"). RUNNING, all of the list
+34. **The loose ends** (2026-12-06, "continue with all in backlog"). PAUSED, all of the list
     below but the pistol question (asked of the user), the fishing rod and finer models for every
     creature (new work, not fixes).
 
@@ -146,6 +72,8 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 - `assets/models/armored_skeleton/base.vox`: a model edit.
 
 ## Done (latest first)
+
+- The look work, items 23, 24, 25, 27 and 28, merged from `finedetail` into AVI (2026-12-07, "lets merge finedtail and main"), merge 8ef5b9b5: golden-hour light, calmer grass and gentle wind, fuller leaves, rock shaped and coloured like the reference, fine detail near you (High and Ultra), smooth ground and smooth light, sharper High. Old saves' rock comes out different.
 
 - Hitboxes and headshots (items 21, 22): capsules per head, body and limb for every creature kind,
   following its animation; headshots crit (weapon's crit damage, else 1.5×); ≈0.1 ms in a busy
