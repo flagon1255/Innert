@@ -474,22 +474,24 @@ fn send(staging: &Staging, to_main: &Sender<FromJob>, strip: &Strip, room: [u32;
         {
             return false;
         }
-        // Where its water was laid, four columns to a word, see water.rs: strips and the room being
-        // whole numbers of them across, the columns going round do so between words
-        let rest = |i: usize| crate::water::rest_byte(at(ground, i), at(surface, i));
+        // Where its water was laid, LAID_PER_WORD columns to a word, see water.rs: strips and the
+        // room being whole numbers of them across, the columns going round do so between words
+        use crate::water::LAID_PER_WORD as PER;
+        let rest = |i: usize| crate::water::rest_laid(at(ground, i), at(surface, i));
         for &((kx, ix, nx), (ky, iy, ny)) in &column_rects {
-            debug_assert!(kx % 4 == 0 && ix % 4 == 0 && nx % 4 == 0);
-            let row = (nx / 4) as usize;
+            debug_assert!(kx % PER == 0 && ix % PER == 0 && nx % PER == 0);
+            let row = (nx / PER) as usize;
             let fill = |piece: &mut [u32], first: usize| {
                 for (k, word) in piece.iter_mut().enumerate() {
                     let (x, y) = ((first + k) % row, (first + k) / row);
-                    let i = ix as usize + 4 * x + (iy as usize + y) * sx as usize;
-                    *word = u32::from_le_bytes([rest(i), rest(i + 1), rest(i + 2), rest(i + 3)]);
+                    let i = ix as usize + PER as usize * x + (iy as usize + y) * sx as usize;
+                    let laid: [crate::water::Laid; PER as usize] = std::array::from_fn(|k| rest(i + k));
+                    *word = crate::water::pack(&laid);
                 }
             };
             let copies = |first: usize, n: usize| {
                 let (y, rows) = ((first / row) as u32, (n / row) as u32);
-                (vec![BufferImageCopy { image_offset: [kx / 4, ky + y, 0], image_extent: [nx / 4, rows, 1], ..Default::default() }], Vec::new())
+                (vec![BufferImageCopy { image_offset: [kx / PER, ky + y, 0], image_extent: [nx / PER, rows, 1], ..Default::default() }], Vec::new())
             };
             if !stage(staging, to_main, row * ny as usize, row, Target::WaterRest, fill, copies) {
                 return false;

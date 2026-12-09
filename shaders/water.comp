@@ -81,11 +81,11 @@ layout(set = 0, binding = 5) readonly buffer Springs {
     vec4 springs[];
 };
 // Where worldgen laid the top of the water in each column: the sea, the lakes and the rivers'
-// pools, as the still water further off keeps them, see depth(). A byte for each column, four side
+// pools, as the still water further off keeps them, see depth(). 16 bits for each column, two side
 // by side in each texel, the first lowest: 0 where it laid none, LAID_SEA as high as the sea, and
-// otherwise how many voxels over the ground. See src\water.rs rest_byte().
+// otherwise how many voxels over the ground. See src\water.rs rest_laid().
 layout(set = 0, binding = 6, r32ui) readonly uniform uimage2D restImage;
-const uint LAID_SEA = 255;
+const uint LAID_SEA = 0xffff;
 
 // How many seconds the water takes to settle most of the way back to where worldgen laid it, see
 // depth(): slow enough that waves still roll and splashes still spread, but too quick for what
@@ -195,7 +195,7 @@ void depth(ivec2 c, ivec2 size) {
     // ends, and left behind once the camera's gone on.
     float ground = imageLoad(groundImage, here).r;
     float sea = pc.params.y;
-    uint laid = (imageLoad(restImage, ivec2(here.x >> 2, here.y)).r >> (8 * (here.x & 3))) & 0xff;
+    uint laid = (imageLoad(restImage, ivec2(here.x >> 1, here.y)).r >> (16 * (here.x & 1))) & 0xffff;
     bool held = laid > 0 && (laid != LAID_SEA || sea > 0);
     float rest = laid == LAID_SEA ? sea - ground : float(laid);
 

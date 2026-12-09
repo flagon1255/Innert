@@ -3675,7 +3675,7 @@ impl Game {
             self.animals
                 .iter()
                 .filter(|a| a.health > 0.0 && a.boss.as_ref().is_some_and(|b| b.engaged))
-                .map(|a| ((a.center(vpm as u32) - from).norm() / vpm - a.look.body().1, a.id))
+                .map(|a| ((a.center(vpm as u32) - from).norm() / vpm - a.body().1, a.id))
                 .filter(|&(d, _)| d < 1.5)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, id)| id)
@@ -4061,7 +4061,7 @@ impl Game {
             // coming down: no fanfare, no level gained, no loot landing nor chest over it, though
             // all of it's said
             let hush = (look.is_boss() || animal.demi.is_some()).then_some((self.cues.len(), self.pickups.len()));
-            let middle = animal.position + Vector3::new(0.0, 0.0, look.body().0 * vpm);
+            let middle = animal.position + Vector3::new(0.0, 0.0, animal.body().0 * vpm);
             // Experience for every monster and boss slain, by its level and what it was
             let slain = self.slain(&animal);
             if look.is_monster() || look.is_boss() {
@@ -4554,7 +4554,7 @@ impl Game {
             }
         };
         for (i, animal) in self.animals.iter().enumerate() {
-            consider(animal.position, animal.look.body(), Target::Animal(i));
+            consider(animal.position, animal.body(), Target::Animal(i));
         }
         // A weapon lying flat is easy to miss, so it's looked for a little wider
         for (i, pickup) in self.pickups.iter().enumerate() {
@@ -6251,7 +6251,7 @@ impl Game {
                 continue;
             }
             let middle = animal.center(vpm as u32);
-            if (middle - at).norm() > (reach + look.body().1) * vpm {
+            if (middle - at).norm() > (reach + animal.body().1) * vpm {
                 continue;
             }
             animal.damage(damage, at);
@@ -6295,7 +6295,7 @@ impl Game {
             .animals
             .iter_mut()
             .filter(|a| a.health > 0.0 && a.look.build().is_some() && a.status.warded.is_none())
-            .map(|a| ((a.center(vpm as u32) - from).norm() - a.look.body().1 * vpm, a))
+            .map(|a| ((a.center(vpm as u32) - from).norm() - a.body().1 * vpm, a))
             .filter(|(d, _)| *d < 2.0 * vpm)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, animal)) = near {
