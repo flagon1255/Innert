@@ -3144,6 +3144,14 @@ vec3 waterScatter() {
     return mix(vec3(0.02, 0.14, 0.15), vec3(0.08, 0.004, 0.006), view.realm.w) * (sunColor() * 0.5 + ambientLight(vec3(0, 0, 1)));
 }
 
+// The light something swimming under the water is lit by from all round, besides the sun straight
+// on it: the sun's and the sky's light scattered about in the water, most from above, tinted as the
+// water tints it, so a fish's flanks and belly aren't dark against the bright water round it
+vec3 swimmerLight(vec3 normal) {
+    vec3 around = sunColor() * max(pc.sun_direction.z, 0) * 0.35 + ambientLight(vec3(0, 0, 1)) * 0.6;
+    return around * mix(vec3(0.5, 0.85, 0.85), vec3(0.7, 0.12, 0.12), view.realm.w) * (0.65 + 0.35 * normal.z);
+}
+
 float waterFresnel(vec3 dir, vec3 normal) {
     return 0.02 + 0.98 * pow(1 - max(dot(-dir, normal), 0), 5);
 }
@@ -3210,8 +3218,13 @@ vec3 shadeWater(vec3 dir, vec3 pos, vec3 normal, bool open_sea, Hit voxel, float
         uint material = hitMaterial(hit);
         vec3 albedo = hitAlbedo(hit, material);
         vec3 transmittance = waterTransmittance(hit.t);
+        // A fish lit all round by the light in the water, see swimmerLight(), and glowing as its
+        // kind does
+        bool swims = hit.level == ANIMAL;
+        vec3 glow = (swims ? tintAnimal(hit, albedo) : vec3(0)) + emission(material);
+        vec3 fill = ambientLight(hit.normal) * 0.6 + (swims ? swimmerLight(hit.normal) : vec3(0));
         // Sunlight reaching the bottom crossed about as much water as the view does
-        vec3 lit = (albedo * (on_bottom + ambientLight(hit.normal) * 0.6) + emission(material)) * transmittance;
+        vec3 lit = (albedo * (on_bottom + fill) + glow) * transmittance;
         refraction = lit * transmittance + scatter * (1 - transmittance);
     }
 
@@ -3745,8 +3758,14 @@ vec3 shadeUnderwater(vec3 origin, vec3 dir, inout uint steps, out float distance
     vec3 color;
     float path;
     if (trace(origin, dir, true, FLT_MAX, hit, steps)) {
-        vec3 albedo = realmAlbedo(hit, hitMaterial(hit));
-        color = albedo * (sunColor() * sunLight(faceCenter(hit), hit.normal) + ambientLight(hit.normal) * 0.6);
+        uint material = hitMaterial(hit);
+        vec3 albedo = realmAlbedo(hit, material);
+        // A fish, or whatever else swims, lit all round by the light the water scatters, see
+        // swimmerLight(), and glowing as its kind does
+        bool swims = hit.level == ANIMAL;
+        vec3 glow = (swims ? tintAnimal(hit, albedo) : vec3(0)) + emission(material);
+        vec3 fill = ambientLight(hit.normal) * 0.6 + (swims ? swimmerLight(hit.normal) : vec3(0));
+        color = albedo * (sunColor() * sunLight(faceCenter(hit), hit.normal) + fill) + glow;
         path = hit.t;
         distance = hit.t;
     } else {
