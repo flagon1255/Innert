@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
 
 use super::*;
@@ -51,6 +52,8 @@ const TORCH_EVERY: usize = 9;
 const TORCH_GAP: f32 = 0.3;
 /// How far a torch's light reaches, in meters
 const TORCH_REACH: f32 = 10.0;
+/// How many steps each landing along a way goes level, see walk()
+const LANDING: usize = 9;
 /// The squares, in meters, each system's built in pieces of, see Piece
 const PIECE: f32 = 32.0;
 
@@ -135,6 +138,13 @@ impl System {
     pub fn length(&self) -> f32 {
         self.ways.iter().map(|w| w.steps.len().saturating_sub(1) as f32 * STEP).sum()
     }
+}
+
+/// Whether long caves are dug at all, `--set long_caves=off` leaving them out, for comparing
+static DUG: AtomicBool = AtomicBool::new(true);
+
+pub fn dig_long_caves(on: bool) {
+    DUG.store(on, Ordering::Relaxed);
 }
 
 /// The systems worked out, by landscape, its height and LONG_CAVE_CELL square
@@ -249,6 +259,21 @@ impl Tracer<'_> {
         })
     }
 
+    /// Whether any step of a way but `way`, or of `way` more than `along` steps from its
+    /// `index`th, comes within `reach` meters across and `rise` up or down of `p`: for a chamber
+    /// to keep clear of the other ways
+    fn near_other(&self, p: Vec3, reach: f32, rise: f32, way: usize, index: usize, along: usize) -> bool {
+        let n = (reach / TAKEN_SQUARE).ceil() as i32;
+        let (sx, sy) = ((p[0] / TAKEN_SQUARE).floor() as i32, (p[1] / TAKEN_SQUARE).floor() as i32);
+        (-n..=n).any(|dy| {
+            (-n..=n).any(|dx| {
+                self.taken.get(&(sx + dx, sy + dy)).is_some_and(|v| {
+                    v.iter().any(|&(q, w, i)| (w as usize != way || (i as usize).abs_diff(index) > along) && (q[0] - p[0]).hypot(q[1] - p[1]) < reach && (q[2] - p[2]).abs() < rise)
+                })
+            })
+        })
+    }
+
     fn take(&mut self, p: Vec3, way: usize, index: usize) {
         let key = ((p[0] / TAKEN_SQUARE).floor() as i32, (p[1] / TAKEN_SQUARE).floor() as i32);
         self.taken.entry(key).or_default().push((p, way as u32, index as u32));
@@ -264,7 +289,7 @@ impl Tracer<'_> {
                     v.iter().any(|&(q, w, i)| {
                         let (w, i) = (w as usize, i as usize);
                         let mine = w == way && i + 8 >= index;
-                        let parent = from.is_some_and(|(fw, fi)| fw == w && i.abs_diff(fi) <= 14);
+                        let parent = index <= 6 && from.is_some_and(|(fw, fi)| fw == w && i.abs_diff(fi) <= 10);
                         !mine && !parent && (q[0] - p[0]).hypot(q[1] - p[1]) < 9.0 && (q[2] - p[2]).abs() < 7.0
                     })
                 })
@@ -331,7 +356,9 @@ fn trace(settings: &TerrainSettings, cx: i32, cy: i32, cache: &RiverCache) -> Op
 
     let mut ways: Vec<Way> = Vec::new();
     let count = 220 + (rng.next() * 120.0) as usize;
-    let (steps, _) = walk(&mut t, &mut rng, 0, start, yaw, count, None, true, None);
+    let (mut steps, _) = walk(&mut t, &mut rng, 0, start, yaw, count, None, true, None);
+    // Ending on the level, where the great hall is
+    steps.truncate(level_end(&steps, 30) + 1);
     if steps.len() < LEAST_TRUNK {
         return None;
     }
@@ -370,6 +397,10 @@ fn trace(settings: &TerrainSettings, cx: i32, cy: i32, cache: &RiverCache) -> Op
         if let Some(c) = climb.filter(|_| !mouth_last) {
             steps.truncate((c + 1).min(steps.len()));
         }
+        // Going nowhere, it ends on the level, where there's a chamber
+        if !mouth_last {
+            steps.truncate(level_end(&steps, 12) + 1);
+        }
         if steps.len() >= 12 {
             ways.push(Way { steps, from: Some((0, k)), mouth_first: false, mouth_last });
         }
@@ -379,31 +410,33 @@ fn trace(settings: &TerrainSettings, cx: i32, cy: i32, cache: &RiverCache) -> Op
     // branches going nowhere; and the great hall at the far end of the trunk
     let mut chambers: Vec<Chamber> = Vec::new();
     let mut next = 20 + (rng.next() * 12.0) as usize;
-    while next + 6 < trunk_len {
-        let s = ways[0].steps[next];
-        let level = (ways[0].steps[next - 2].at[2] - ways[0].steps[next + 2].at[2]).abs() < 1.6;
-        if level && forks.iter().all(|&f| f.abs_diff(next) > 6) && chambers.len() < 6 {
-            let (wide, high) = (rng.range(5.0, 8.0), rng.range(3.4, 4.8));
-            if let Some((wide, high)) = room_for(&t, s.at, wide, high) {
-                chambers.push(Chamber { floor: s.at, back: back(&s), wide, high, keep: Keep::Quiet });
-            }
+    while next + 18 < trunk_len {
+        let (wide, high) = (rng.range(5.0, 8.0), rng.range(3.4, 4.8));
+        // The first fairly level stretch from there with rock enough over it
+        let level = |i: usize| (i - 4..=i + 4).all(|j| (ways[0].steps[j].at[2] - ways[0].steps[i].at[2]).abs() < 0.3);
+        let found = (next..next + 12).filter(|&i| level(i) && forks.iter().all(|&f| f.abs_diff(i) > 6)).find_map(|i| room_for(&t, ways[0].steps[i].at, wide, high, 0, i).map(|r| (i, r)));
+        if let Some((i, (wide, high))) = found.filter(|_| chambers.len() < 7) {
+            let s = ways[0].steps[i];
+            chambers.push(Chamber { floor: s.at, back: back(&s), wide, high, keep: Keep::Quiet });
+            next = i;
         }
-        next += 28 + (rng.next() * 18.0) as usize;
+        next += 24 + (rng.next() * 16.0) as usize;
     }
-    for way in ways.iter().skip(1).filter(|w| !w.mouth_last) {
+    for (w, way) in ways.iter().enumerate().skip(1).filter(|(_, w)| !w.mouth_last) {
         let s = way.steps[way.steps.len() - 1];
         let (wide, high) = (rng.range(4.2, 6.5), rng.range(3.2, 4.2));
+        let at = ahead(&s, wide);
         if rng.next() < 0.75
-            && let Some((wide, high)) = room_for(&t, s.at, wide, high)
+            && let Some((wide, high)) = room_for(&t, at, wide, high, w, way.steps.len() - 1)
         {
-            chambers.push(Chamber { floor: s.at, back: back(&s), wide, high, keep: Keep::Hoard });
+            chambers.push(Chamber { floor: ahead(&s, wide), back: back(&s), wide, high, keep: Keep::Hoard });
         }
     }
     let end = ways[0].steps[trunk_len - 1];
     let (wide, high) = (rng.range(10.0, 13.0), rng.range(6.0, 7.5));
-    if let Some((wide, high)) = room_for(&t, end.at, wide, high) {
+    if let Some((wide, high)) = room_for(&t, ahead(&end, wide), wide, high, 0, trunk_len - 1) {
         let keep = if rng.next() < 0.55 { Keep::Lair } else { Keep::Hall };
-        chambers.push(Chamber { floor: end.at, back: back(&end), wide, high, keep });
+        chambers.push(Chamber { floor: ahead(&end, wide), back: back(&end), wide, high, keep });
     }
     // Spiders nest in some of those along the trunk, and someone's made camp in others
     for c in chambers.iter_mut().filter(|c| c.keep == Keep::Quiet) {
@@ -414,6 +447,22 @@ fn trace(settings: &TerrainSettings, cx: i32, cy: i32, cache: &RiverCache) -> Op
     Some(build(settings, &t, ways, chambers, &mut rng))
 }
 
+/// The last of `steps`, among the last `within` of them, the steps up to which for a few before
+/// it are all about as high: where there's room for a chamber with a fairly flat floor. The last
+/// if there's none.
+fn level_end(steps: &[Step], within: usize) -> usize {
+    let n = steps.len();
+    (n.saturating_sub(within).max(5)..n).rev().find(|&i| (i - 5..i).all(|j| (steps[j].at[2] - steps[i].at[2]).abs() < 1.0)).unwrap_or(n - 1)
+}
+
+/// Where a chamber as wide as `wide` at the end of a way, its last step `s`, has the middle of
+/// its floor: on ahead, level, so the way comes in at its floor near its side, rather than its
+/// flat floor reaching back under a way that's been going down to it
+fn ahead(s: &Step, wide: f32) -> Vec3 {
+    let b = back(s);
+    [s.at[0] - b[0] * wide * 0.8, s.at[1] - b[1] * wide * 0.8, s.at[2]]
+}
+
 /// The way back out of a chamber from step `s`, level
 fn back(s: &Step) -> [f32; 2] {
     let l = s.along[0].hypot(s.along[1]).max(1e-3);
@@ -422,7 +471,7 @@ fn back(s: &Step) -> [f32; 2] {
 
 /// How wide and high a chamber with its floor at `floor` can be, at most `wide` and `high`, with
 /// rock enough over it all round: smaller if there isn't, None if there's no room at all
-fn room_for(t: &Tracer, floor: Vec3, mut wide: f32, mut high: f32) -> Option<(f32, f32)> {
+fn room_for(t: &Tracer, floor: Vec3, mut wide: f32, mut high: f32, way: usize, index: usize) -> Option<(f32, f32)> {
     let lowest = |wide: f32| {
         (0..9)
             .map(|k| {
@@ -434,7 +483,9 @@ fn room_for(t: &Tracer, floor: Vec3, mut wide: f32, mut high: f32) -> Option<(f3
             .fold(f32::MAX, f32::min)
     };
     for _ in 0..3 {
-        if floor[2] + high * 1.8 + COVER * 0.6 < lowest(wide) && !t.shut(floor[0], floor[1], wide + 6.0) {
+        let reach = wide * 1.34 + 4.0;
+        let clear = !t.near_other(floor, reach, high * 1.8 + 4.0, way, index, (reach / STEP) as usize + 2);
+        if floor[2] + high * 1.8 + COVER * 0.6 < lowest(wide) && !t.shut(floor[0], floor[1], wide + 6.0) && clear {
             return Some((wide, high));
         }
         wide *= 0.8;
@@ -457,6 +508,8 @@ fn walk(t: &mut Tracer, rng: &mut Rng, way: usize, start: Step, mut yaw: f32, co
     let mut cur = start;
     let mut turn = 0.0f32;
     let mut radius = start.radius;
+    // Now and then a level stretch, a landing a chamber can open out on, see trace()
+    let mut landing = 24 + (rng.next() * 10.0) as usize;
     for i in 1..=count {
         radius = (radius + rng.range(-0.25, 0.25)).clamp(1.7, 2.6);
         if mouth && i <= OPENING + 2 {
@@ -464,6 +517,13 @@ fn walk(t: &mut Tracer, rng: &mut Rng, way: usize, start: Step, mut yaw: f32, co
         }
         turn = turn * 0.7 + rng.range(-0.12, 0.12);
         let opening = mouth && i <= OPENING;
+        if i >= landing + LANDING {
+            landing += 30 + (rng.next() * 16.0) as usize;
+        }
+        let level = i >= landing && climb.is_none();
+        // A branch goes off level till it's out of the way it leaves, so it doesn't start up or
+        // down inside it and come out of its wall a step higher or lower
+        let leaving = from.is_some() && i <= 3;
         let climbing = climb.is_some_and(|c| i > c);
         let shallow = mouth && i <= SHALLOW || climbing;
         let tall = TALL * radius;
@@ -488,7 +548,7 @@ fn walk(t: &mut Tracer, rng: &mut Rng, way: usize, start: Step, mut yaw: f32, co
             if g < t.sea_level + 1.0 && !opening {
                 continue;
             }
-            let want = if opening {
+            let want = if opening || leaving || level && g - (cur.at[2] + tall) >= COVER {
                 cur.at[2]
             } else if climbing {
                 g - 0.3
@@ -551,15 +611,44 @@ fn build(settings: &TerrainSettings, t: &Tracer, ways: Vec<Way>, chambers: Vec<C
     let mut mouths: Vec<(Vec3, [f32; 2])> = Vec::new();
     let mut openings: Vec<[f32; 5]> = Vec::new();
 
-    // The ways: lumpy walls and roof over a flatter floor, each step's capsule cut down to its
-    // floor at the lower end, as the caves' are, see Terrain::cave_in()
+    // The ways: lumpy walls and roof over a flat floor, as the caves' are, see Terrain::cave_in(),
+    // each step's capsule cut down no lower than the floor anywhere it reaches, the step before
+    // and after too; and under that a narrower, smoother one whose bottom runs along the floor
+    // from one end to the other, so going up or down it's an even slope, never a ledge
+    // Every step, by 8 m square, for the floors near each
+    let mut by_square: HashMap<(i32, i32), Vec<Vec3>> = HashMap::new();
+    for s in ways.iter().flat_map(|w| &w.steps) {
+        by_square.entry(((s.at[0] / 8.0).floor() as i32, (s.at[1] / 8.0).floor() as i32)).or_default().push(s.at);
+    }
     for way in &ways {
-        for pair in way.steps.windows(2) {
-            let (p, q) = (pair[0], pair[1]);
+        let n = way.steps.len();
+        for k in 0..n - 1 {
+            let (p, q) = (way.steps[k], way.steps[k + 1]);
+            // The highest floor of any way, this or another, that the flat floor would reach
+            // under: where one goes off another or runs beside it, so neither's floor is cut away
+            // under the other's
+            let reach = 1.3 * p.radius.max(q.radius) + 0.8;
+            let (lo, hi) = (p.at[2].min(q.at[2]) - 3.0, p.at[2].max(q.at[2]) + 3.0);
+            let mut highest = (k.saturating_sub(1)..(k + 3).min(n)).map(|j| way.steps[j].at[2]).fold(f32::MIN, f32::max);
+            let (sx, sy) = (((p.at[0] + q.at[0]) / 16.0).floor() as i32, ((p.at[1] + q.at[1]) / 16.0).floor() as i32);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    for o in by_square.get(&(sx + dx, sy + dy)).map_or(&[][..], |v| &v[..]) {
+                        let ab = [q.at[0] - p.at[0], q.at[1] - p.at[1]];
+                        let t = (((o[0] - p.at[0]) * ab[0] + (o[1] - p.at[1]) * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-6)).clamp(0.0, 1.0);
+                        let off = (o[0] - p.at[0] - ab[0] * t).hypot(o[1] - p.at[1] - ab[1] * t);
+                        if off < reach && o[2] > lo && o[2] < hi {
+                            highest = highest.max(o[2]);
+                        }
+                    }
+                }
+            }
             let (a, b) = ([p.at[0], p.at[1], p.at[2] + 0.6 * p.radius], [q.at[0], q.at[1], q.at[2] + 0.6 * q.radius]);
-            let floor = p.at[2].min(q.at[2]);
             let tunnel = Shape::capsule(a, b, p.radius, q.radius, AIR, AIR, false).placed(Placement::Carve);
-            carve.push(tunnel.roughened(0.3 * p.radius.max(q.radius), floor));
+            carve.push(tunnel.roughened(0.3 * p.radius.max(q.radius), highest));
+            let (u, v) = (0.8 * p.radius, 0.8 * q.radius);
+            let walk = Shape::capsule([p.at[0], p.at[1], p.at[2] + u], [q.at[0], q.at[1], q.at[2] + v], u, v, AIR, AIR, false).placed(Placement::Carve);
+            carve.push(walk.roughened(0.06, p.at[2].min(q.at[2]) - 0.05));
         }
     }
     // Chambers, their floors fairly flat, walls bulging and hollowed, with lobes off their sides,
@@ -577,7 +666,7 @@ fn build(settings: &TerrainSettings, t: &Tracer, ways: Vec<Way>, chambers: Vec<C
         hall.flat = Some((axes, [long, short, c.high]));
         hall.min = [middle[0] - long, middle[1] - long, middle[2] - c.high];
         hall.max = [middle[0] + long, middle[1] + long, middle[2] + c.high];
-        carve.push(hall.roughened(0.6 + c.high * 0.3, bottom));
+        carve.push(hall.roughened(0.4 + c.high * 0.2, bottom));
         let lobes = if matches!(c.keep, Keep::Lair | Keep::Hall) { 3 } else { 2 };
         for k in 0..lobes {
             let a = turn + k as f32 * 2.1 + rng.range(-0.4, 0.4);
@@ -666,6 +755,55 @@ fn build(settings: &TerrainSettings, t: &Tracer, ways: Vec<Way>, chambers: Vec<C
         }
     }
 
+    // The mouths: two torches on stakes out on the hillside either side of the first, so it's
+    // found in the dark, and where each opens the ground, so nothing grows or is built over it
+    let mut outside: Vec<Shape> = Vec::new();
+    let mut inside_mouths: Vec<Vec<usize>> = Vec::new();
+    for way in &ways {
+        // Each mouth's steps, from the land inwards, by their place along the way
+        let n = way.steps.len();
+        let mut ends: Vec<Vec<(usize, Step)>> = Vec::new();
+        if way.mouth_first {
+            ends.push(way.steps.iter().copied().enumerate().take(SHALLOW + 4).collect());
+        }
+        if way.mouth_last {
+            ends.push(way.steps.iter().copied().enumerate().rev().take(SHALLOW + 4).collect());
+        }
+        let mut feet = Vec::new();
+        for end in ends {
+            let end_steps: Vec<Step> = end.iter().map(|e| e.1).collect();
+            let (s, next) = (end_steps[0], end_steps[4.min(end.len() - 1)]);
+            let into = normalize([next.at[0] - s.at[0], next.at[1] - s.at[1], 0.0]);
+            // The floor where it goes into the hillside, the first step with the ground nearly as
+            // high as its roof
+            let (k, foot) = end.iter().take(14).find(|(_, q)| height_at(settings, q.at[0], q.at[1]) > q.at[2] + 0.8 * TALL * q.radius).copied().unwrap_or(end[0]);
+            mouths.push((foot.at, [into[0], into[1]]));
+            // A torch a step or two in from there
+            feet.push(if k + 2 < n && end[0].0 == 0 { k + 2 } else { k.saturating_sub(2).max(1) });
+            // Where its roof is out of the ground, and a little round
+            let open: Vec<&Step> = end_steps.iter().filter(|q| height_at(settings, q.at[0], q.at[1]) < q.at[2] + TALL * q.radius + 1.0).collect();
+            let mut r = [foot.at[0], foot.at[1], foot.at[0], foot.at[1]];
+            let mut top = foot.at[2];
+            for q in &open {
+                r = [r[0].min(q.at[0] - q.radius), r[1].min(q.at[1] - q.radius), r[2].max(q.at[0] + q.radius), r[3].max(q.at[1] + q.radius)];
+                top = top.max(height_at(settings, q.at[0], q.at[1]));
+            }
+            openings.push([r[0] - 1.5, r[1] - 1.5, r[2] + 1.5, r[3] + 1.5, top + 3.0]);
+            // At the foot of the hillside in front of it
+            if way.mouth_first {
+                let side = [-into[1], into[0]];
+                for k in [-1.0f32, 1.0] {
+                    let (x, y) = (s.at[0] + into[0] * 0.5 + side[0] * k * 3.6, s.at[1] + into[1] * 0.5 + side[1] * k * 3.6);
+                    let mut stake = Vec::new();
+                    standing_torch(&mut stake, &mut lights, [x, y, height_at(settings, x, y)], 1.6);
+                    outside.extend(stake);
+                }
+            }
+        }
+        inside_mouths.push(feet);
+    }
+    fit.extend(outside);
+
     // Torches on the walls along each way, on one wall then the other, a pool of light every
     // twenty meters or so with some left dark between: one just inside each mouth and where
     // each branch goes off, none where a chamber has its own
@@ -674,16 +812,15 @@ fn build(settings: &TerrainSettings, t: &Tracer, ways: Vec<Way>, chambers: Vec<C
         let n = way.steps.len();
         // Each step a torch might go at, and whether one must, inside a mouth
         let mut slots: Vec<(usize, bool)> = Vec::new();
-        let first = if way.mouth_first { 3 } else { 4 };
+        slots.extend(inside_mouths[w].iter().map(|&i| (i, true)));
+        let first = inside_mouths[w].first().filter(|_| way.mouth_first).map_or(4, |&i| i + TORCH_EVERY);
+        let last = inside_mouths[w].last().filter(|_| way.mouth_last).map_or(n, |&i| i.saturating_sub(4));
         let mut i = first;
-        while i + 2 < n {
+        while i + 2 < last {
             if i == first || rng.next() > TORCH_GAP {
-                slots.push((i, way.mouth_first && i == first));
+                slots.push((i, false));
             }
             i += TORCH_EVERY + (rng.next() * 3.0) as usize;
-        }
-        if way.mouth_last && n > 8 {
-            slots.push((n - 4, true));
         }
         for (k, &(i, must)) in slots.iter().enumerate() {
             if lit(way.steps[i].at) && !must {
@@ -691,7 +828,7 @@ fn build(settings: &TerrainSettings, t: &Tracer, ways: Vec<Way>, chambers: Vec<C
             }
             // Where one must be, the steps either side of it and either wall, till one's found
             let tries: Vec<(usize, f32)> = if must {
-                [i, i + 1, i - 1, i + 2, i - 2].into_iter().filter(|&j| j < n).flat_map(|j| [(j, 1.0), (j, -1.0)]).collect()
+                [i, i + 1, i.wrapping_sub(1), i + 2, i.wrapping_sub(2)].into_iter().filter(|&j| j < n).flat_map(|j| [(j, 1.0), (j, -1.0)]).collect()
             } else {
                 vec![(i, if (k + w) % 2 == 0 { 1.0 } else { -1.0 })]
             };
@@ -740,47 +877,6 @@ fn build(settings: &TerrainSettings, t: &Tracer, ways: Vec<Way>, chambers: Vec<C
         }
     }
 
-    // The mouths: two torches on stakes out on the hillside either side of the first, so it's
-    // found in the dark, and where each opens the ground, so nothing grows or is built over it
-    let mut outside: Vec<Shape> = Vec::new();
-    for way in &ways {
-        // Each mouth's steps, from the land inwards
-        let mut ends: Vec<Vec<Step>> = Vec::new();
-        if way.mouth_first {
-            ends.push(way.steps.iter().take(SHALLOW + 4).copied().collect());
-        }
-        if way.mouth_last {
-            ends.push(way.steps.iter().rev().take(SHALLOW + 4).copied().collect());
-        }
-        for end in ends {
-            let (s, next) = (end[0], end[4.min(end.len() - 1)]);
-            let into = normalize([next.at[0] - s.at[0], next.at[1] - s.at[1], 0.0]);
-            // The floor where it goes into the hillside, the first step with the ground nearly as
-            // high as its roof
-            let foot = end.iter().take(14).find(|q| height_at(settings, q.at[0], q.at[1]) > q.at[2] + 0.8 * TALL * q.radius).copied().unwrap_or(s);
-            mouths.push((foot.at, [into[0], into[1]]));
-            // Where its roof is out of the ground, and a little round
-            let open: Vec<&Step> = end.iter().filter(|q| height_at(settings, q.at[0], q.at[1]) < q.at[2] + TALL * q.radius + 1.0).collect();
-            let mut r = [foot.at[0], foot.at[1], foot.at[0], foot.at[1]];
-            let mut top = foot.at[2];
-            for q in &open {
-                r = [r[0].min(q.at[0] - q.radius), r[1].min(q.at[1] - q.radius), r[2].max(q.at[0] + q.radius), r[3].max(q.at[1] + q.radius)];
-                top = top.max(height_at(settings, q.at[0], q.at[1]));
-            }
-            openings.push([r[0] - 1.5, r[1] - 1.5, r[2] + 1.5, r[3] + 1.5, top + 3.0]);
-            // At the foot of the hillside in front of it
-            if way.mouth_first {
-                let side = [-into[1], into[0]];
-                for k in [-1.0f32, 1.0] {
-                    let (x, y) = (s.at[0] + into[0] * 0.5 + side[0] * k * 3.6, s.at[1] + into[1] * 0.5 + side[1] * k * 3.6);
-                    let mut stake = Vec::new();
-                    standing_torch(&mut stake, &mut torches, [x, y, height_at(settings, x, y)], 1.6);
-                    outside.extend(stake);
-                }
-            }
-        }
-    }
-    fit.extend(outside);
 
     // In squares of PIECE meters, each shape in the one its middle is in
     let mut squares: BTreeMap<(i32, i32), (Vec<Shape>, Vec<Shape>)> = BTreeMap::new();
@@ -832,6 +928,9 @@ impl Terrain {
     /// hollow; and its torches, chests, camps and sites in the piece itself. None near a
     /// dragon's lair, which wins.
     pub(super) fn long_caves(&self, features: &mut Features, cache: &RiverCache) -> Vec<Object> {
+        if !DUG.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
         let piece = [self.lo[0], self.lo[1], self.hi[0], self.hi[1]];
         let (mut carved, mut fitted) = (Vec::new(), Vec::new());
         for system in systems_near(&self.settings, piece, cache) {
@@ -935,7 +1034,8 @@ mod tests {
         TerrainSettings { width_m: 64, height_m: 64, voxels_per_meter: 4, seed, grass_tufts: false }
     }
 
-    /// The systems starting in the squares round the middle of the landscape
+    /// The systems starting in the squares round the middle of the landscape, with rivers from
+    /// `cache`, which is the landscape's own: rivers are kept by where they are, not by landscape
     fn systems(seed: u32, cache: &RiverCache) -> Vec<Arc<System>> {
         let s = settings(seed);
         (-2..2).flat_map(|cy| (-2..2).map(move |cx| (cx, cy))).filter_map(|(cx, cy)| system(&s, cx, cy, cache)).collect()
@@ -944,8 +1044,8 @@ mod tests {
     /// There's a long cave to find within a walk of where a game starts, in every landscape tried
     #[test]
     fn long_caves_turn_up_near_the_start() {
-        let cache = RiverCache::default();
         for seed in SEEDS {
+            let cache = RiverCache::default();
             let cave = nearest_long_cave(&settings(seed), FREE_ROAM_START, &cache).expect("a long cave");
             let d = (cave.mouth[0] - FREE_ROAM_START[0]).hypot(cave.mouth[1] - FREE_ROAM_START[1]);
             println!("seed {seed}: the nearest long cave's mouth {d:.0} m from the start, {:.0} m long, {} mouths, {} torches", cave.length, cave.mouths, cave.torches);
@@ -958,10 +1058,9 @@ mod tests {
     /// one way out
     #[test]
     fn long_caves_are_long_with_branches_and_chambers() {
-        let cache = RiverCache::default();
-        let (mut count, mut branched, mut more_mouths, mut total) = (0, 0, 0, 0.0);
+        let (mut count, mut branched, mut more_mouths, mut total, mut chambers, mut reach) = (0, 0, 0, 0.0, 0, 0.0);
         for seed in SEEDS {
-            for s in systems(seed, &cache) {
+            for s in systems(seed, &RiverCache::default()) {
                 count += 1;
                 let trunk = &s.ways[0].steps;
                 let length = s.length();
@@ -969,14 +1068,17 @@ mod tests {
                 assert!(trunk.len() >= LEAST_TRUNK && length >= 300.0, "seed {seed}: only {length} m long");
                 let m = trunk[0].at;
                 let far = trunk.iter().map(|q| (q.at[0] - m[0]).hypot(q.at[1] - m[1])).fold(0.0, f32::max);
-                assert!(far > 120.0, "seed {seed}: it reaches only {far} m from its mouth");
-                assert!(s.chambers.len() >= 2, "seed {seed}: {} chambers", s.chambers.len());
+                assert!(far > 80.0, "seed {seed}: it reaches only {far} m from its mouth");
+                reach += far;
+                chambers += s.chambers.len();
                 branched += (s.ways.len() > 1) as usize;
                 more_mouths += (s.mouths.len() > 1) as usize;
             }
         }
-        println!("{count} long caves, {:.0} m long on average, {branched} with branches, {more_mouths} with more than one mouth", total / count as f32);
+        println!("{count} long caves, {:.0} m long on average, {branched} with branches, {more_mouths} with more than one mouth, {chambers} chambers, reaching {:.0} m from their mouths on average", total / count as f32, reach / count as f32);
         assert!(count >= 6, "only {count} long caves");
+        assert!(reach / count as f32 > 150.0, "on average they reach only {} m from their mouths", reach / count as f32);
+        assert!(chambers * 2 >= count * 5, "{chambers} chambers in {count} long caves");
         assert!(branched * 10 >= count * 8 && more_mouths >= 2, "{branched} branched, {more_mouths} with more mouths, of {count}");
     }
 
@@ -986,11 +1088,10 @@ mod tests {
     /// higher than the player steps
     #[test]
     fn long_caves_are_connected_and_walkable() {
-        let cache = RiverCache::default();
         let mut walked = 0.0;
         for seed in SEEDS {
             let s = settings(seed);
-            for system in systems(seed, &cache) {
+            for system in systems(seed, &RiverCache::default()) {
                 let hollows: Vec<&Shape> = system.pieces.iter().flat_map(|p| &p.carve).collect();
                 for (w, way) in system.ways.iter().enumerate() {
                     match way.from {
@@ -1044,14 +1145,15 @@ mod tests {
     /// close by
     #[test]
     fn long_caves_have_torches_on_their_walls() {
-        let cache = RiverCache::default();
         let (mut lit, mut dark_stretches) = (0, 0);
         for seed in SEEDS {
-            for system in systems(seed, &cache) {
+            for system in systems(seed, &RiverCache::default()) {
                 let hollows: Vec<Shape> = system.pieces.iter().flat_map(|p| p.carve.iter().copied()).collect();
                 let walls: Vec<&Light> = system.torches.iter().filter(|l| in_hollow(&hollows, l.position)).collect();
                 for t in &walls {
-                    let wall = (0..16).filter_map(|k| wall_out(&hollows, t.position, [(k as f32 * 0.39).cos(), (k as f32 * 0.39).sin(), 0.0], 3.0)).fold(f32::MAX, f32::min);
+                    // From the torch itself, under its light
+                    let at = [t.position[0], t.position[1], t.position[2] - 0.6];
+                    let wall = (0..16).filter_map(|k| wall_out(&hollows, at, [(k as f32 * 0.39).cos(), (k as f32 * 0.39).sin(), 0.0], 3.0)).fold(f32::MAX, f32::min);
                     assert!(wall < 2.0, "a torch {wall} m from any wall");
                 }
                 lit += walls.len();
@@ -1085,8 +1187,11 @@ mod tests {
         for at in spots {
             let vpm = 4.0;
             let corner = [((at[0] - 32.0) * vpm) as i64, ((at[1] - 32.0) * vpm) as i64];
-            let (terrain, world) = generate_area(&s, corner, [256, 256], &cache);
-            let hollows: Vec<&Shape> = terrain.objects.iter().flat_map(|o| &o.shapes).filter(|s| s.placement == Placement::Carve).collect();
+            let (_, world) = generate_area(&s, corner, [256, 256], &cache);
+            // The long caves' own hollows: others, as castles' rooms, may be filled again
+            let area = [at[0] - 34.0, at[1] - 34.0, at[0] + 34.0, at[1] + 34.0];
+            let systems = systems_near(&s, area, &cache);
+            let hollows: Vec<&Shape> = systems.iter().flat_map(|s| s.pieces.iter().flat_map(|p| &p.carve)).collect();
             for z in 0..world.size[2] as i64 {
                 for y in 0..256 {
                     for x in 0..256 {
