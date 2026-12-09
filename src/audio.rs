@@ -479,7 +479,7 @@ fn hum(k: u32) -> Vec<f32> {
     let n = (length * RATE as f32) as usize;
     let mut out = vec![0.0f32; n];
     let mut rush = Hush { seed: 23 + k };
-    let (mut low, mut high) = (Muffler::new(300.0), Muffler::new(300.0));
+    let (mut low, mut high, mut soft) = (Muffler::new(300.0), Muffler::new(300.0), Muffler::new(1400.0));
     let tune = 1.0 + 0.005 * k as f32;
     for (t, s) in out.iter_mut().enumerate() {
         let time = t as f32 / RATE as f32;
@@ -489,13 +489,14 @@ fn hum(k: u32) -> Vec<f32> {
         low.set(centre * 1.6);
         high.set(centre * 0.6);
         let x = rush.next();
-        let band = low.next(x) - high.next(x);
+        // and its top taken off again, so it's a breath of air rather than a hiss
+        let band = soft.next(low.next(x) - high.next(x));
         let whoosh = ease(time / 0.7) * (1.0 - ease((time - 0.7) / 1.6));
         // The hum
         let held = ease(time / 0.5) * (1.0 - ease((time - 1.0) / (length - 1.05)));
         let f = 98.0 * tune;
         let tone = (2.0 * PI * f * time).sin() + (2.0 * PI * f * 1.006 * time).sin() + 0.6 * (2.0 * PI * f * 1.5 * time).sin() + 0.2 * (2.0 * PI * f * 2.0 * time).sin();
-        *s = 2.2 * whoosh * band + 0.32 * held * tone;
+        *s = 3.0 * whoosh * band + 0.32 * held * tone;
     }
     out
 }
@@ -539,14 +540,14 @@ fn pluck(k: u32) -> Vec<f32> {
     let mut round = Muffler::new(2200.0);
     for (t, s) in out.iter_mut().enumerate() {
         let time = t as f32 / RATE as f32;
-        let attack = ease(time / 0.012);
+        let attack = ease(time / 0.036);
         let fade = 1.0 - ease((time - 0.45) / 0.25);
         let mut v = 0.0;
         for (h, &a) in overtones.iter().enumerate() {
             let h = h as f32 + 1.0;
             v += a * (2.0 * PI * pitch * h * time).sin() * (-time * h.powf(0.9) / 0.16).exp();
         }
-        let knock = 0.5 * wood.next(tock.next()) * ease(time / 0.004) * (-time / 0.02).exp();
+        let knock = 0.5 * wood.next(tock.next()) * ease(time / 0.015) * (-time / 0.03).exp();
         *s = round.next(attack * fade * v + knock);
     }
     out
@@ -1518,7 +1519,8 @@ mod tests {
         ("nova", "toll", 1.0, 0.7, Sound::Glow, 0.9, 0.7),
         ("beacon", "toll", 0.9, 1.16, Sound::Glow, 0.7, 1.16),
         ("mark", "chime", 1.0, 1.0, Sound::Pluck, 0.6, 1.0),
-        ("lantern", "chime", 0.5, 1.7, Sound::Pluck, 0.4, 1.7),
+        ("lantern", "chime", 0.5, 1.7, Sound::Pluck, 0.3, 1.7),
+        ("litany", "chime", 0.6, 1.5, Sound::Pluck, 0.4, 1.5),
     ];
 
     fn bells() -> HashMap<&'static str, Vec<Vec<f32>>> {
@@ -1550,7 +1552,9 @@ mod tests {
                 );
                 assert!(new_peak < old_peak * 0.8, "{moment}: {sound:?} peaks at {new_peak}, the bell at {old_peak}");
                 assert!(new_loudest < old_loudest * 0.9, "{moment}: {sound:?} is as loud as the bell, {new_loudest} against {old_loudest}");
-                assert!(new_shrill < old_shrill * 0.2 && new_shrill < 0.002, "{moment}: {sound:?} has {new_shrill} of itself above 4 kHz, the bell {old_shrill}");
+                // The deep tolls had little up there to begin with, what was hard about them was
+                // being struck and ringing on, but the chimes were shrill
+                assert!(new_shrill < 0.001 && (old_shrill < 0.001 || new_shrill < old_shrill * 0.1), "{moment}: {sound:?} has {new_shrill} of itself above 4 kHz, the bell {old_shrill}");
                 assert!(new_onset >= 0.008 && new_onset > old_onset * 2.0, "{moment}: {sound:?} comes in in {new_onset} s, struck like a bell");
             }
         }

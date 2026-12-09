@@ -894,7 +894,7 @@ impl Combat {
                 self.launch(&holy, Some(Missile::arrow(weapon.arrowhead(), true)), Form::Bolt, from, lead(from, to, 55.0, ARROW_GRAVITY * 0.4, vpm) * 55.0 * vpm, base * 0.8, ARROW_GRAVITY * 0.4);
                 self.signed(Sig::Lantern);
                 self.cues.push(Cue::here(Sound::Twang, 0.9).pitched(1.15));
-                self.cues.push(Cue::here(Sound::Pluck, 0.4).pitched(1.7));
+                self.cues.push(Cue::here(Sound::Pluck, 0.3).pitched(1.7));
             }
             Special::Chainshot => {
                 let from = self.held_point(weapon, view, false);
@@ -999,7 +999,7 @@ impl Combat {
                     p.size = 1.9;
                 }
                 self.cues.push(Cue::here(Sound::Cast(Element::look(Some(Element::Holy)) as u8), 0.9).pitched(1.2));
-                self.cues.push(Cue::here(Sound::Pluck, 0.5).pitched(1.5));
+                self.cues.push(Cue::here(Sound::Pluck, 0.4).pitched(1.5));
             }
             // A ball of flame flung out of the censer as it swings, coming down where it's aimed
             Special::EmberKnell => {
@@ -1707,7 +1707,7 @@ impl Combat {
         self.flashes.push(Flash { position: at, color: Element::Holy.light(), reach: 10.0, life: 0.35, lifetime: 0.35 });
         self.sparks(at, 12, 2.5, Element::look(Some(Element::Holy)), -0.1, 0.5);
         self.cues.push(Cue::at(Sound::Summon, at, 0.8).pitched(1.5));
-        self.cues.push(Cue::at(Sound::Pluck, at, 0.5).pitched(1.2));
+        self.cues.push(Cue::at(Sound::Pluck, at, 0.4).pitched(1.2));
     }
 
     /// A glowing ring of `element` set rolling out from `center` along the ground to `reach`
@@ -1990,7 +1990,7 @@ impl Combat {
             self.strike(arena, &profile, i, Blow { damage: z.damage, crit: false, heavy: false, from: z.position, depth: 0, element: Some(Element::Holy) });
         }
         self.flashes.push(Flash { position: z.position, color: Element::Holy.light(), reach: 9.0, life: 0.2, lifetime: 0.2 });
-        self.cues.push(Cue::at(Sound::Pluck, z.position, 0.4).pitched(1.3));
+        self.cues.push(Cue::at(Sound::Pluck, z.position, 0.3).pitched(1.3));
     }
 
     /// Caltrops lying on the ground: every quarter second what's standing on any of them slowed,
@@ -2260,7 +2260,7 @@ impl Combat {
             z.dwell += 1.0;
             let at = rune_at(z.position, k, vpm);
             self.sparks(at, 6, 1.5, Element::look(Some(Element::Holy)), -0.3, 0.5);
-            self.cues.push(Cue::at(Sound::Pluck, at, 0.5).pitched(1.0 + 0.07 * k as f32));
+            self.cues.push(Cue::at(Sound::Pluck, at, 0.4).pitched(1.0 + 0.07 * k as f32));
             for &i in &inside {
                 self.strike(arena, &profile, i, Blow { damage: z.damage * 0.02, crit: false, heavy: false, from: at, depth: 1, element: Some(Element::Holy) });
             }
