@@ -8975,6 +8975,34 @@ fn placed(model: u32, (m, anchor): &(Model, Vector3<f64>), res: f64, point: Vect
 mod tests {
     use super::*;
 
+    /// However much else is lying about nearer, a powder shell bursting 16 m off is drawn: a
+    /// crowd of props two to six meters round the eye used to fill what's drawn and leave it out
+    #[test]
+    fn a_burst_far_off_is_drawn_whatever_else_is_about() {
+        let size = [64u32, 64, 64];
+        let mut occupancy = vec![0u128; 16 * 16 * 8];
+        occupancy[..16 * 16 * 2].fill(u128::MAX);
+        let mut world = World::from_packed_occupancy(size, &occupancy, crate::worldgen::material::DIRT);
+        world.voxels_per_meter = 4;
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let mut game = Game::new(&world, &dry, 5, Vector3::new(32.0, 32.0, 16.0));
+        game.animals.clear();
+        game.pickups.clear();
+        let vpm = world.voxels_per_meter as f64;
+        let eye = Vector3::new(32.0, 4.0, 20.0);
+        let view = View { eye, rotation: UnitQuaternion::identity(), tan: [0.7, 0.4], vpm, speed: 0.0, stride: 0.0 };
+        game.strew_props(eye - Vector3::new(0.0, 0.0, 1.6 * vpm), 2 * MAX_INSTANCES, 6.0);
+        game.props.retain(|p| (p.1 - eye).norm() > 2.0 * vpm);
+        let burst = |game: &Game| {
+            let drawn = game.instances(&world, &view);
+            assert!(drawn.len() <= MAX_INSTANCES);
+            drawn.iter().filter(|i| game.combat.blast_models().contains(&i.model())).count()
+        };
+        assert_eq!(burst(&game), 0);
+        game.burst_for_show(eye + Vector3::new(0.0, 16.0 * vpm, -1.0 * vpm), 2.5);
+        assert_eq!(burst(&game), 1, "the burst 16 m off isn't drawn");
+    }
+
     /// Choosing who's posed live in a crowd: the nearest, as many as there's room for, none out of
     /// range; one posed live keeps its place against one about as near, and a little past the
     /// edge of the range; and one newly come near waits for its room while the one it crowds out
