@@ -76,6 +76,9 @@ const float SOFTEST = 1.5;
 layout(set = 1, binding = 2) uniform View {
     mat4 pixelToRay;
     mat4 previousWorldToPixel;
+    // What only traverse.comp reads, see View there, then its fine detail: w 1 when it's on
+    vec4 unused[8];
+    vec4 detail;
 } view;
 
 layout(push_constant) uniform PushConstants {
@@ -163,11 +166,27 @@ float gradientNoise(vec2 p, uint frame) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-// Has to match sunColor() in traverse.comp
+// Has to match sun_light() in src\daynight.rs
 vec3 sunColor() {
     float elevation = pc.sun.z;
-    vec3 color = mix(vec3(1.0, 0.45, 0.2), vec3(1.0, 0.9, 0.78), smoothstep(0.0, 0.65, elevation));
+    const vec3 GOLD = vec3(1.0, 0.68, 0.38);
+    const float GOLD_Z = 0.12;
+    vec3 color = elevation < GOLD_Z
+        ? mix(vec3(1.0, 0.42, 0.16), GOLD, smoothstep(-0.02, GOLD_Z, elevation))
+        : mix(GOLD, vec3(1.0, 0.9, 0.78), smoothstep(GOLD_Z, 0.65, elevation));
     return color * 2.4 * smoothstep(-0.02, 0.06, elevation);
+}
+
+// How golden the hour is, has to match golden() in src\daynight.rs
+float goldenHour() {
+    float z = pc.sun.z;
+    return smoothstep(-0.03, 0.06, z) * (1 - smoothstep(0.15, 0.55, z));
+}
+
+// Has to match haloPhase() in traverse.comp
+float haloPhase(float cos_angle, float golden) {
+    const float g = 0.82;
+    return (1 - g * g) / pow(1 + g * g - 2 * g * cos_angle, 1.5) * (0.04 + 0.15 * golden);
 }
 
 // Henyey-Greenstein, times 4 pi so it averages 1 over all directions
@@ -565,7 +584,7 @@ void march(ivec2 q) {
     // The light's color is the same everywhere, and which way it's scattered depends only on the
     // ray, so all that needs keeping is how bright
     float c = dot(dir, pc.sun.xyz);
-    vec2 scatter = vec2(0.3 * hazePhase(c), dustPhase(c));
+    vec2 scatter = vec2(0.3 * (hazePhase(c) + haloPhase(c, goldenHour())), dustPhase(c));
     imageStore(marched, q, vec4(dot(by_nearest, scatter), dot(gathered, scatter), nearest / vpm, furthest / vpm));
 }
 
@@ -679,8 +698,11 @@ void radial(ivec2 q) {
     float sum = 0;
     float weights = 0;
     float w = 1;
+    // With fine detail, each pixel's steps start a different part of a step along, so the sky seen
+    // through the many small gaps between leaves smears into a glow rather than a grid of dots
+    float start = view.detail.w > 0.5 ? fract(52.9829189 * fract(dot(vec2(q), vec2(0.06711056, 0.00583715)))) : 0.0;
     for (int k = 0; k < 16; k++) {
-        sum += sampleImage(!fine, vec2(q) + stride * float(k), size).r * w;
+        sum += sampleImage(!fine, vec2(q) + stride * (float(k) + start), size).r * w;
         weights += w;
         w *= fine ? 1.0 : 0.9;
     }
@@ -754,8 +776,9 @@ void composite(ivec2 p) {
     if (amount <= 0)
     return;
 
-    // A touch warmer than the sunlight itself, as if from dust glowing in it
-    vec3 light = sunColor() * vec3(1.0, 0.94, 0.84) * amount * pc.map.w;
+    // A touch warmer than the sunlight itself, as if from dust glowing in it, and more so in the
+    // golden hours
+    vec3 light = sunColor() * mix(vec3(1.0, 0.94, 0.84), vec3(1.0, 0.86, 0.64), goldenHour()) * amount * pc.map.w;
     vec4 hdr = imageLoad(hdrImage, p);
     vec3 albedo = max(imageLoad(guideImage, p).rgb, vec3(0.03));
     imageStore(hdrImage, p, vec4(hdr.rgb + light / albedo, hdr.a));

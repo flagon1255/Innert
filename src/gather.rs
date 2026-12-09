@@ -221,9 +221,9 @@ pub fn tree_at(world: &World, hit: [i64; 3], built: &dyn Fn([i64; 3]) -> bool) -
     let low: Vec<&[i64; 3]> = wood.iter().filter(|v| v[2] < base + vpm * 3 / 2).collect();
     let axis = [low.iter().map(|v| v[0] as f64).sum::<f64>() / low.len() as f64, low.iter().map(|v| v[1] as f64).sum::<f64>() / low.len() as f64];
     let spread = wood.iter().map(|v| ((v[0] as f64 - axis[0]).powi(2) + (v[1] as f64 - axis[1]).powi(2)).sqrt()).fold(0.0, f64::max);
-    // Its leaves reach as far out as its wood does and a mass of leaves more, looked for round its
-    // trunk rather than where it was hit
-    let crown = (spread + 3.5 * vpm as f64).min(CROWN_M * vpm as f64);
+    // Its leaves reach as far out as its wood does and a mass of leaves more, with the sprays of
+    // leaves reaching out of it, looked for round its trunk rather than where it was hit
+    let crown = (spread + 4.2 * vpm as f64).min(CROWN_M * vpm as f64);
     let around = |extra: f64| {
         let r = (crown + extra * vpm as f64).ceil() as i64;
         ([axis[0] as i64 - r, axis[1] as i64 - r], [axis[0] as i64 + r, axis[1] as i64 + r])
@@ -280,8 +280,11 @@ pub fn tree_at(world: &World, hit: [i64; 3], built: &dyn Fn([i64; 3]) -> bool) -
             if d > crown * crown || others.iter().any(|o| (v[0] as f64 - o[0]).powi(2) + (v[1] as f64 - o[1]).powi(2) < d) || built(v) {
                 continue;
             }
-            // A twig in among its leaves: leaves within a couple of voxels of it
-            if twig && !(-2..=2).any(|dz| (-2..=2).any(|dy| (-2..=2).any(|dx| is_crown(world.material_at(v[0] + dx, v[1] + dy, v[2] + dz))))) {
+            // A twig in among its leaves: leaves, or blossom or fresh tips, within a couple of voxels of it
+            if twig && !(-2..=2).any(|dz| (-2..=2).any(|dy| (-2..=2).any(|dx| {
+                let n = world.material_at(v[0] + dx, v[1] + dy, v[2] + dz);
+                is_crown(n) || (speckle(n) && n != SNOW)
+            }))) {
                 continue;
             }
             if !crowned && !twig && !up_on_tree(world, v, m) {

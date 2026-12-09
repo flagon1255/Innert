@@ -177,6 +177,12 @@ const FLAG_WIND: u32 = 128;
 // The haze leaves the sunlight it scatters to shaders\shafts.comp
 const FLAG_SHAFTS: u32 = 256;
 const FLAG_REFLECTIONS: u32 = 1 << 16;
+// Rock and leaves near the camera drawn in sub-voxels, see detailHit() in shaders\traverse.comp
+const FLAG_DETAIL: u32 = 1 << 17;
+// The sides of steps of ground lit as their tops, see shadeSurface() in shaders\traverse.comp
+const FLAG_SMOOTH_GROUND: u32 = 1 << 18;
+// Natural ground and rock lit as smooth land over many voxels, see terrainCorners() there
+const FLAG_SMOOTH_TERRAIN: u32 = 1 << 19;
 
 // Has to match shaders\traverse.comp
 const SUN_MAP_MODE: u32 = 100;
@@ -196,6 +202,8 @@ enum PostStage {
 }
 // Bloom is computed at this fraction of the render resolution, has to match shaders\post.comp
 const BLOOM_SCALE: u32 = 4;
+/// How far apart the bloom blur's taps are, in bloom pixels, each time it's blurred
+const BLOOM_SPACINGS: [u32; 2] = [1, 3];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenderMode {
@@ -451,6 +459,9 @@ const LIGHT_FADE_M: f32 = 4.0;
 /// Has to match CACHE_WORDS in shaders\traverse.comp. How many entries the light cache has is
 /// up to how much memory the graphics card has, see memory.rs: the shader goes by how big it is.
 const LIGHT_CACHE_WORDS: u64 = 13;
+/// And with smooth light on rock and ground, which keeps more for each face, see terrainCorners()
+/// there: only when that can be on, so a card the game starts on Low on doesn't make room for it
+const TERRAIN_LIGHT_CACHE_WORDS: u64 = 16;
 
 // The box of fine detail around the camera, in meters. It gets rebuilt once the camera
 // gets this far from where it was last built.
@@ -874,6 +885,10 @@ struct View {
     /// towards, straight up and round the horizon, with how far, see sky_tint()
     realm: [f32; 4],
     realm_sky: [[f32; 4]; 2],
+    /// Fine detail: how far, in meters, voxels are split four ways each way, and how far two ways,
+    /// see quality::Settings::detail_m, then App::detail_debug, and 1 if it's on at all, for
+    /// shafts.comp
+    detail: [f32; 4],
 }
 
 impl View {
@@ -890,6 +905,7 @@ impl View {
             cache_level: c(sky.cache_level, 0.0),
             realm,
             realm_sky: sky_tint(realm),
+            detail: [0.0; 4],
         }
     }
 }
@@ -930,12 +946,14 @@ struct UpscaleConstants {
     frame: u32,
     flags: u32,
     most: f32,
-    padding: f32,
+    sharpness: f32,
 }
 
 // Has to match upscale.comp
 const UPSCALE_HISTORY: u32 = 1;
 const UPSCALE_FAST: u32 = 2;
+const UPSCALE_SHARPEN: u32 = 4;
+const UPSCALE_SHARPENED: u32 = 8;
 
 #[derive(BufferContents, Clone, Copy)]
 #[repr(C)]
@@ -947,6 +965,8 @@ struct PostConstants {
     /// How much brighter it's shown, and how much of the color goes at night, see daynight::Sky
     exposure: f32,
     night: f32,
+    /// How golden the hour is, for the colour grade, see daynight::golden()
+    golden: f32,
 }
 
 // Runs one of post.comp's stages over an image of the given size
@@ -1418,6 +1438,17 @@ struct App {
     smooth_shading: bool,
     // Leaves and flowers swaying in the wind
     wind: bool,
+    // Rock and leaves near the camera split into sub-voxels, and out to how far, see
+    // quality::Settings::fine_detail
+    fine_detail: bool,
+    detail_m: [f32; 2],
+    // `--set detail_debug=1` leaves out the fine shadows, 2 the fine ground, for measuring what they
+    // cost, and 32 leaves rock its colour voxel by voxel rather than painted on smoothly
+    detail_debug: u32,
+    // The sides of steps of ground lit as their tops, see quality::Settings::smooth_ground
+    smooth_ground: bool,
+    // Natural ground and rock lit as smooth land, see quality::Settings::smooth_terrain
+    smooth_terrain: bool,
     // Leaves drifting down from the trees round about, see leaves.rs
     falling_leaves: bool,
     sunbeams: bool,
@@ -1434,6 +1465,8 @@ struct App {
     view_distance: f32,
     reflections: bool,
     fast_upscale: bool,
+    // quality::Settings::sharpness, `--set sharpness=0.5`
+    sharpness: f32,
     // Picked in the settings, put in place at the start of the next frame
     pending_quality: Option<quality::Preset>,
 
@@ -1462,12 +1495,16 @@ struct App {
     // Light bounced onto each voxel face, gathered over frames, see LightCache in traverse.comp
     light_cache: Subbuffer<[u32]>,
     // What the light in it was gathered for. When that changes it's thrown away.
-    light_cache_for: Option<(u64, u32)>,
+    light_cache_for: Option<(u64, u32, bool)>,
     /// Which sun the frames were last drawn under, see sky_epoch in render(): a step of the sun
     /// with the day keeps it
     sky_epoch: u64,
     // For things that move on their own, like waterfalls
     start_time: Instant,
+    /// `--set clock=0.05`: the shaders' clock, for what sways and flows, goes on that many seconds
+    /// a frame rather than with the time, so a capture's frames are as far apart however quickly
+    /// they're drawn, to see the wind in the leaves by
+    step_clock: Option<f32>,
     // Flowing water, simulated on the GPU
     water: Water,
     last_frame: Instant,
@@ -2002,7 +2039,11 @@ impl Placed {
         // been picked, see memory.rs
         let window = setting("window").and_then(|v| v.split_once('x')).and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])).unwrap_or([1920, 1080]);
         let render = perf::render_bytes(render_extent(window, DEFAULT_RENDER_SCALE), window);
-        let memory = memory::plan(memory::card_budget(), terrain.width_m, terrain.height_m, terrain.voxels_per_meter, render);
+        // Room in the light cache for smooth light on rock and ground only if it can be on from the
+        // start, as it is in all but Low: turned on later, it makes do with fewer faces kept
+        let smooth_land = setting("smooth_shading").or(setting("smooth_terrain")).map_or(preset.smooth_terrain, quality::said_on);
+        let cache_words = if smooth_land { TERRAIN_LIGHT_CACHE_WORDS } else { LIGHT_CACHE_WORDS };
+        let memory = memory::plan(memory::card_budget(), terrain.width_m, terrain.height_m, terrain.voxels_per_meter, render, cache_words);
         terrain.width_m = memory.width_m;
         println!("Memory plan: {memory:?}");
         if let Some(v) = setting("tufts") {
@@ -2198,6 +2239,8 @@ impl Placed {
         // App::begin(). Screenshot runs go straight into the world as they always have, as does
         // one that starts a game straight away with `--set mode=`, and `--set world_at_start=1`
         // builds it as before behind the menu.
+        // `--set crags=off` leaves the rock as the height of the ground has it, for comparing
+        worldgen::carve_crags(setting("crags").is_none_or(quality::said_on));
         let bare = scene.is_terrain()
             && setting("menu").map_or(Capture::from_args().is_none() || loading::previewing(), |v| v == "1" || v == "true")
             && setting("mode").is_none()
@@ -2533,7 +2576,40 @@ impl Placed {
                 camera.position = voxels_to_camera(inside, world.size);
             }
         }
+        // `--set detail_view=cliff|tree|under` for a look at fine detail, see quality::Settings::fine_detail:
+        // a rock face `detail_dist` meters off, a tree's crown from as far, or up into one from under it
+        if let Some(kind) = setting("detail_view") {
+            let eye = camera_to_voxels(camera.position, world.size);
+            let away = setting("detail_dist").and_then(|v| v.parse::<f64>().ok()).unwrap_or(if kind == "tree" { 10.0 } else { 2.5 });
+            match detail_view(&world, kind, [eye.x as i64, eye.y as i64], away) {
+                Some((eye, target)) => {
+                    camera.position = voxels_to_camera(eye, world.size);
+                    let target = voxels_to_camera(target, world.size);
+                    camera.look_at(target);
+                    // To look at the same again, however the land's built, with `--set at=`,
+                    // `--set eye_m=` and `--set target_m=`: in meters of the whole landscape
+                    let m = world.voxels_per_meter as f64;
+                    let at = |v: Vector3<f64>| (camera_to_voxels(v, world.size) + Vector3::new(world.origin[0] as f64, world.origin[1] as f64, 0.0)) / m;
+                    let (e, t) = (at(camera.position), at(target));
+                    println!("Detail view: --set at={:.2},{:.2} --set eye_m={:.3},{:.3},{:.3} --set target_m={:.3},{:.3},{:.3}", e.x, e.y, e.x, e.y, e.z, t.x, t.y, t.z);
+                }
+                None => println!("No {kind} for a detail view near the start"),
+            }
+        }
         if let Some(target) = setting("look_at").and_then(parse_vector) {
+            camera.look_at(target);
+        }
+        // `--set eye_m=x,y,z --set target_m=x,y,z` looks from and at those spots of the whole
+        // landscape, in meters, as a detail view prints them
+        let landscape_m = |key: &str| {
+            let v = setting(key).and_then(parse_vector)?;
+            let m = world.voxels_per_meter as f64;
+            Some(voxels_to_camera(v * m - Vector3::new(world.origin[0] as f64, world.origin[1] as f64, 0.0), world.size))
+        };
+        if let Some(eye) = landscape_m("eye_m") {
+            camera.position = eye;
+        }
+        if let Some(target) = landscape_m("target_m") {
             camera.look_at(target);
         }
         let down_in_chasm = chasm.is_some() && matches!(crevice_view, Some("bottom" | "demi" | "fight"));
@@ -2545,6 +2621,181 @@ impl Placed {
         };
         Placed { scene, terrain, rivers, world, pieces, river_springs, camera, indoors, memory, bare }
     }
+}
+
+/// Where to look at fine detail from in `world`, the nearest good spot to column `around`, in its
+/// voxels: the eye and what it looks at. `cliff` faces a rock face at least 3 m high from `away`
+/// meters (`stone` one of grey stone), `tree` a tree's crown from as far, `under` stands under a
+/// crown looking up into it, `slope` (`sand`, `grass`) looks up a slope of ground from as far.
+fn detail_view(world: &World, kind: &str, around: [i64; 2], away: f64) -> Option<(Vector3<f64>, Vector3<f64>)> {
+    use worldgen::material::*;
+    let vpm = world.voxels_per_meter as i64;
+    let m = vpm as f64;
+    let [sx, sy, sz] = world.size.map(|n| n as i64);
+    let inside = |x: i64, y: i64| x >= 0 && y >= 0 && x < sx && y < sy;
+    let leafy = |v: u8| matches!(v, LEAVES | LEAVES_DARK | LEAVES_YELLOW | LEAVES_ORANGE | LEAVES_RED | PINE | BLOSSOM | WILLOW | PALM_LEAF | LEAVES_LIME | LEAVES_CRIMSON);
+    let rocky = |v: u8| matches!(v, STONE | ROCK | SANDSTONE | LIMESTONE | SLATE | BASALT);
+    // The top of the ground, under any leaves
+    let ground = |x: i64, y: i64| (0..sz).rev().find(|&z| {
+        let v = world.material_at(x, y, z);
+        !worldgen::is_passable(v) && !leafy(v)
+    });
+    // The top of anything there, leaves and all, which one can walk through
+    let something = |v: u8| !matches!(v, AIR | WATER | FOAM);
+    let top = |x: i64, y: i64| (0..sz).rev().find(|&z| something(world.material_at(x, y, z)));
+    // Anywhere in the world, the nearer the better
+    let reach = sx.max(sy);
+    let mut best: Option<(f64, Vector3<f64>, Vector3<f64>)> = None;
+    let mut consider = |score: f64, eye: Vector3<f64>, target: Vector3<f64>| {
+        if best.as_ref().is_none_or(|b| score > b.0) {
+            best = Some((score, eye, target));
+        }
+    };
+    let ways = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    for dy in (-reach..=reach).step_by(vpm as usize) {
+        for dx in (-reach..=reach).step_by(vpm as usize) {
+            let (x, y) = (around[0] + dx, around[1] + dy);
+            if !inside(x, y) {
+                continue;
+            }
+            let near = ((dx * dx + dy * dy) as f64).sqrt() / m;
+            let Some(g) = ground(x, y) else {
+                continue;
+            };
+            match kind {
+                // Ground that rises a meter or two over three, evenly, in steps: from below it
+                // `bank` looks down it from above, as down to a river
+                "slope" | "sand" | "grass" | "bank" => {
+                    let v = world.material_at(x, y, g);
+                    let wanted = match kind {
+                        "sand" => matches!(v, SAND),
+                        "grass" => matches!(v, GRASS | JUNGLE_GRASS),
+                        _ => matches!(v, GRASS | DIRT | SAND | SNOW | GRAVEL | JUNGLE_GRASS | CLAY_BANK),
+                    };
+                    if !wanted {
+                        continue;
+                    }
+                    for (ax, ay) in ways {
+                        let (lx, ly) = (x + ax * 3 * vpm, y + ay * 3 * vpm);
+                        let (mx, my) = (x + ax * 3 * vpm / 2, y + ay * 3 * vpm / 2);
+                        let back = if kind == "bank" { -1.0 } else { 1.0 };
+                        let (ex, ey) = (x + (back * ax as f64 * away * m) as i64, y + (back * ay as f64 * away * m) as i64);
+                        if !inside(lx, ly) || !inside(ex, ey) {
+                            continue;
+                        }
+                        let (Some(low), Some(mid), Some(eg)) = (ground(lx, ly), ground(mx, my), top(ex, ey)) else {
+                            continue;
+                        };
+                        let rise = (g - low) as f64 / m;
+                        if !(0.6..=2.5).contains(&rise) || ((mid - (g + low) / 2) as f64 / m).abs() > 0.3 || eg > g + 2 * vpm || (kind == "bank" && eg < g) {
+                            continue;
+                        }
+                        let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eg as f64 + 1.7 * m);
+                        consider(-near - (rise - 1.5).abs(), eye, Vector3::new(x as f64 + 0.5, y as f64 + 0.5, g as f64));
+                    }
+                }
+                // `crag` a tall face of rock, at least 6 m, from `away` meters, looking a third of the
+                // way up it
+                "cliff" | "stone" | "crag" => {
+                    let crag = kind == "crag";
+                    for (ax, ay) in ways {
+                        let (fx, fy) = (x + ax * 3 * vpm, y + ay * 3 * vpm);
+                        let (ex, ey) = (x + (ax as f64 * away * m) as i64, y + (ay as f64 * away * m) as i64);
+                        if !inside(fx, fy) || !inside(ex, ey) {
+                            continue;
+                        }
+                        let (Some(foot), Some(eye_ground)) = (ground(fx, fy), ground(ex, ey)) else {
+                            continue;
+                        };
+                        let drop = (g - foot) as f64 / m;
+                        let face = foot + if crag { (drop * 0.35 * m) as i64 } else { (1.5 * m) as i64 };
+                        let stony = |v: u8| rocky(v) && (kind == "cliff" || !matches!(v, SANDSTONE | LIMESTONE));
+                        // Not from under water
+                        let wet = crag && world.water.as_ref().is_some_and(|w| w.surface[world.column(ex, ey)] > eye_ground as f32 + 1.0);
+                        // A crag's face is looked at where it passes that height, however it slopes
+                        let k = if crag { (1..3 * vpm).find(|&k| ground(x + ax * k, y + ay * k).is_none_or(|h| h < face)).unwrap_or(1) - 1 } else { 0 };
+                        let (x, y) = (x + ax * k, y + ay * k);
+                        if wet || drop < if crag { 6.0 } else { 3.0 } || eye_ground > foot + if crag { 2 * vpm } else { vpm } || !stony(world.material_at(x, y, face)) || !worldgen::is_passable(world.material_at(x + ax, y + ay, face)) {
+                            continue;
+                        }
+                        // Out in the open, not down a crevice: nothing much higher than the eye's
+                        // feet 5 m behind it
+                        let (bx, by) = (ex + ax * 5 * vpm, ey + ay * 5 * vpm);
+                        let open = inside(bx, by) && top(bx, by).is_some_and(|b| b <= eye_ground + 3 * vpm);
+                        if !open || top(ex, ey).is_none_or(|t| t > eye_ground) {
+                            continue;
+                        }
+                        let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eye_ground as f64 + 1.6 * m);
+                        let target = Vector3::new(x as f64 + 0.5, y as f64 + 0.5, face as f64 + 0.2 * m);
+                        // Under the open sky, not down in a cleft: most of the way round the eye is
+                        // no higher than a few meters over it
+                        let around = (0..8)
+                            .filter(|&i| {
+                                let a = i as f64 * std::f64::consts::FRAC_PI_4;
+                                let (bx, by) = (ex + (a.cos() * 6.0 * m) as i64, ey + (a.sin() * 6.0 * m) as i64);
+                                inside(bx, by) && top(bx, by).is_some_and(|b| b <= eye_ground + 4 * vpm)
+                            })
+                            .count();
+                        // And nothing in the way of the face
+                        let clear = (1..40).all(|i| {
+                            let p = eye + (target - eye) * (i as f64 / 40.0);
+                            (p - target).norm() < 0.6 * m || !something(world.material_at(p.x as i64, p.y as i64, p.z as i64))
+                        });
+                        if around < 5 || !clear {
+                            continue;
+                        }
+                        // Better with trees about, as in the picture the user likes
+                        let trees = (-4..=4)
+                            .flat_map(|i| (-4..=4).map(move |j| (i, j)))
+                            .filter(|&(i, j)| {
+                                let (tx, ty) = (x + i * 2 * vpm, y + j * 2 * vpm);
+                                inside(tx, ty) && top(tx, ty).is_some_and(|t| leafy(world.material_at(tx, ty, t)))
+                            })
+                            .count();
+                        consider(drop.min(if crag { 25.0 } else { 8.0 }) - near * if crag { 0.05 } else { 0.15 } + (trees as f64 * 0.3).min(3.0), eye, target);
+                    }
+                }
+                "tree" | "under" => {
+                    let Some(t) = top(x, y) else {
+                        continue;
+                    };
+                    if !leafy(world.material_at(x, y, t)) {
+                        continue;
+                    }
+                    // The bottom of the crown, well clear of the ground
+                    let Some(bottom) = (g + 1..=t).find(|&z| leafy(world.material_at(x, y, z))) else {
+                        continue;
+                    };
+                    if bottom < g + 2 * vpm || t < bottom + 3 * vpm / 2 {
+                        continue;
+                    }
+                    let crown = Vector3::new(x as f64 + 0.5, y as f64 + 0.5, (bottom + t) as f64 * 0.5);
+                    if kind == "under" {
+                        let eye = Vector3::new(crown.x, crown.y, g as f64 + 1.7 * m);
+                        consider((t - bottom) as f64 / m - near * 0.2, eye, eye + Vector3::new(0.35 * m, 0.2 * m, m));
+                        continue;
+                    }
+                    for (ax, ay) in ways {
+                        let (ex, ey) = (x + (ax as f64 * away * m) as i64, y + (ay as f64 * away * m) as i64);
+                        if !inside(ex, ey) {
+                            continue;
+                        }
+                        let Some(eg) = ground(ex, ey) else {
+                            continue;
+                        };
+                        let eye = Vector3::new(ex as f64 + 0.5, ey as f64 + 0.5, eg as f64 + 1.7 * m);
+                        // Not in a bush or under another crown
+                        if (eg + 1..eg + 4 * vpm).any(|z| something(world.material_at(ex, ey, z))) || (eye.z - crown.z).abs() > 6.0 * m {
+                            continue;
+                        }
+                        consider((t - bottom) as f64 / m - near * 0.2, eye, crown);
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    best.map(|(_, eye, target)| (eye, target))
 }
 
 /// A world with nothing in it yet, the size and at the place the landscape's would be, `origin` in
@@ -3059,7 +3310,7 @@ impl App {
                 memory_type_filter: MemoryTypeFilter::PREFER_DEVICE,
                 ..Default::default()
             },
-            memory.light_cache_entries * LIGHT_CACHE_WORDS,
+            memory.light_cache_entries * memory.light_cache_words,
         )
         .unwrap();
         let instance_allocator = SubbufferAllocator::new(
@@ -3184,6 +3435,18 @@ impl App {
             bounce_light: flag("bounce", preset.bounce_light),
             smooth_shading: flag("smooth", preset.smooth_shading),
             wind: flag("wind", preset.wind),
+            // `--set fine_detail=on`, and `--set detail_full=12 --set detail_half=22` out to how far
+            fine_detail: setting("fine_detail").map_or(preset.fine_detail, quality::said_on),
+            detail_m: [
+                setting("detail_full").and_then(|v| v.parse().ok()).unwrap_or(preset.detail_m[0]),
+                setting("detail_half").and_then(|v| v.parse().ok()).unwrap_or(preset.detail_m[1]),
+            ],
+            detail_debug: setting("detail_debug").and_then(|v| v.parse().ok()).unwrap_or(0),
+            // `--set smooth_ground=on`
+            smooth_ground: setting("smooth_ground").map_or(preset.smooth_ground, quality::said_on),
+            // `--set smooth_shading=on` (or `smooth_terrain=on`); not `smooth`, which is the voxel by
+            // voxel smooth shading every preset has
+            smooth_terrain: setting("smooth_shading").or(setting("smooth_terrain")).map_or(preset.smooth_terrain, quality::said_on),
             // `--set leaves=0` hides the falling leaves, as turning them off in the settings does
             falling_leaves: flag("leaves", quality::kept_leaves().unwrap_or(preset.falling_leaves)),
             sunbeams: flag("sunbeams", false),
@@ -3194,6 +3457,7 @@ impl App {
             view_distance: setting("view_distance").and_then(|v| v.parse().ok()).unwrap_or(preset.view_distance),
             reflections: flag("reflections", preset.reflections),
             fast_upscale: flag("fast_upscale", preset.fast_upscale),
+            sharpness: setting("sharpness").and_then(|v| v.parse().ok()).unwrap_or(preset.sharpness),
             pending_quality: None,
             haze: setting("haze").and_then(|v| v.parse().ok()).unwrap_or(0.0012),
             shafts,
@@ -3217,6 +3481,7 @@ impl App {
             light_cache_for: None,
             sky_epoch: 0,
             start_time: Instant::now(),
+            step_clock: setting("clock").and_then(|v| v.parse().ok()),
             water,
             last_frame: Instant::now(),
             last_feet: None,
@@ -5198,6 +5463,10 @@ impl App {
         self.bounce_light = s.bounce_light;
         self.smooth_shading = s.smooth_shading;
         self.wind = s.wind;
+        self.fine_detail = s.fine_detail;
+        self.detail_m = s.detail_m;
+        self.smooth_ground = s.smooth_ground;
+        self.smooth_terrain = s.smooth_terrain;
         // Unless they've been turned on or off themselves
         self.falling_leaves = quality::kept_leaves().unwrap_or(s.falling_leaves);
         self.denoise = s.denoise;
@@ -5205,6 +5474,7 @@ impl App {
         self.view_distance = s.view_distance;
         self.reflections = s.reflections;
         self.fast_upscale = s.fast_upscale;
+        self.sharpness = s.sharpness;
         self.shafts.quality = s.sun_shafts;
         baked::set_live(s.live_npcs);
         water::set_flowing_area((s.flowing_water_m * self.world.voxels_per_meter as f32) as u32);
@@ -6801,6 +7071,7 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.camera.fov, 0.0..=180.0).text("FOV"));
                 ui.add(egui::Slider::new(&mut self.render_scale, 0.125..=2.0).text("Render Scale While Moving"));
                 ui.add(egui::Slider::new(&mut self.still_render_scale, 0.125..=2.0).text("Render Scale When Still"));
+                ui.add(egui::Slider::new(&mut self.sharpness, 0.0..=1.0).text("Sharpening"));
                 if let Some(note) = &render_note {
                     ui.label(RichText::new(note).size(12.0).color(Color32::from_gray(190)));
                 }
@@ -6828,8 +7099,17 @@ impl App {
                         ui.checkbox(&mut self.shadows, "Shadows");
                         ui.checkbox(&mut self.ambient_occlusion, "Ambient Occlusion");
                         ui.checkbox(&mut self.bounce_light, "Bounce Light");
-                        ui.checkbox(&mut self.smooth_shading, "Smooth Voxel Shading");
-                        ui.checkbox(&mut self.wind, "Wind in the Leaves");
+                        ui.checkbox(&mut self.smooth_shading, "Blend Light Between Voxels");
+                        ui.checkbox(&mut self.wind, "Gentle Wind in the Leaves and Grass");
+                        if ui.checkbox(&mut self.smooth_ground, "Smooth Steps of Ground").changed() {
+                            self.reset_accum = true;
+                        }
+                        if ui.checkbox(&mut self.smooth_terrain, "Smooth Light on Rock and Ground").changed() {
+                            self.reset_accum = true;
+                        }
+                        if ui.checkbox(&mut self.fine_detail, "Fine Rock, Leaves and Ground Near You").changed() {
+                            self.reset_accum = true;
+                        }
                         if ui.checkbox(&mut self.falling_leaves, "Falling Leaves").changed() {
                             quality::keep_leaves(self.falling_leaves);
                         }
@@ -7068,6 +7348,15 @@ impl App {
         if self.reflections {
             flags |= FLAG_REFLECTIONS;
         }
+        if self.fine_detail {
+            flags |= FLAG_DETAIL;
+        }
+        if self.smooth_ground {
+            flags |= FLAG_SMOOTH_GROUND;
+        }
+        if self.smooth_terrain {
+            flags |= FLAG_SMOOTH_TERRAIN;
+        }
 
         let mut post_flags = 0;
         // An sRGB swapchain encodes on its own, otherwise the shader has to
@@ -7172,7 +7461,9 @@ impl App {
             .as_ref()
             .map_or(Matrix4::identity(), |last| world_to_pixel(&last.pixel_to_ray.cast()));
         let view_buffer = self.instance_allocator.allocate_sized::<View>().unwrap();
-        *view_buffer.write().unwrap() = View::new(pixel_to_ray.cast(), previous_world_to_pixel.cast(), &sky, realm_look);
+        let mut view_data = View::new(pixel_to_ray.cast(), previous_world_to_pixel.cast(), &sky, realm_look);
+        view_data.detail = [self.detail_m[0], self.detail_m[1], self.detail_debug as f32, if self.fine_detail { 1.0 } else { 0.0 }];
+        *view_buffer.write().unwrap() = view_data;
 
         let animal_set = DescriptorSet::new(
             self.descriptor_set_allocator.clone(),
@@ -7258,14 +7549,16 @@ impl App {
             history_limit,
             near_origin,
             near_size,
-            haze: [view.haze, self.start_time.elapsed().as_secs_f32(), lights.len() as f32, fade],
+            haze: [view.haze, self.step_clock.map_or(self.start_time.elapsed().as_secs_f32(), |s| self.frame as f32 * s), lights.len() as f32, fade],
             // Where its first column is kept in the room there is, which they go round, see
             // World::wrap
             window: [self.world.origin[0] as i32, self.world.origin[1] as i32, self.world.wrap[0] as i32, self.world.wrap[1] as i32],
         };
         // Light gathered under another sun, or in another world, is no good. The sun moving on with
         // the day only nudges it along, see daynight.rs.
-        let cache_for = (sky_epoch, self.terrain.seed);
+        // Nor what was kept with as many words to a face as the other way smooth light on rock
+        // and ground keeps it, see TERRAIN_LIGHT_CACHE_WORDS
+        let cache_for = (sky_epoch, self.terrain.seed, self.smooth_terrain);
         let clear_light_cache = self.light_cache_for != Some(cache_for);
         self.light_cache_for = Some(cache_for);
         let parity = (self.frame % 2) as usize;
@@ -7338,8 +7631,12 @@ impl App {
             timer.mark(&mut builder, "water");
         }
 
+        // The fine detail and the smooth land only in a pipeline of their own, so they cost nothing
+        // at all while they're off, see HotReloadComputePipeline::specialized()
+        // (FINE, SMOOTH and TERRAIN in shaders\traverse.comp)
+        let traverse = self.render_pipeline.specialized(u32::from(self.fine_detail) | u32::from(self.smooth_ground) << 1 | u32::from(self.smooth_terrain) << 2);
         builder
-            .bind_pipeline_compute(self.render_pipeline.clone())
+            .bind_pipeline_compute(traverse)
             .unwrap()
             .bind_descriptor_sets(
                 PipelineBindPoint::Compute,
@@ -7423,6 +7720,7 @@ impl App {
                 bloom: self.bloom,
                 exposure: sky.exposure as f32,
                 night: sky.night as f32,
+                golden: sky.golden as f32,
             };
             for (i, set) in images.denoise_sets[parity].iter().enumerate() {
                 let step = 1 << i;
@@ -7432,8 +7730,12 @@ impl App {
             self.shafts.composite(&mut builder);
             if self.bloom > 0.0 {
                 dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_extract_set, constants(PostStage::BloomExtract, 0), images.bloom_extent);
-                dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[0], constants(PostStage::BloomBlurX, 0), images.bloom_extent);
-                dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[1], constants(PostStage::BloomBlurY, 0), images.bloom_extent);
+                // Blurred twice, the second time with its taps further apart, for a soft wide glow
+                // without the grid of dots one wide blur makes of small bright specks
+                for spacing in BLOOM_SPACINGS {
+                    dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[0], constants(PostStage::BloomBlurX, spacing), images.bloom_extent);
+                    dispatch_post(&mut builder, &self.post_pipeline, &images.bloom_blur_sets[1], constants(PostStage::BloomBlurY, spacing), images.bloom_extent);
+                }
             }
             dispatch_post(&mut builder, &self.post_pipeline, &images.tonemap_set, constants(PostStage::Tonemap, 0), render_extent);
         }
@@ -7444,6 +7746,9 @@ impl App {
         // Up to the window's resolution: gathered over frames when shaded at or below it, otherwise
         // just averaged down or stretched
         let upscale = shaded && render_extent[0] <= resample_extent[0] && render_extent[1] <= resample_extent[1];
+        // Then sharpened, in a second pass over what was gathered, see sharpen() in upscale.comp
+        let sharpen = upscale && self.sharpness > 0.0;
+        let mut sharpen_constants = None;
         let (pipeline, set) = if upscale {
             (self.upscale_pipeline.clone(), rcx.images.upscale_sets[parity].clone())
         } else {
@@ -7469,12 +7774,15 @@ impl App {
                 pixel_to_ray: top_rows(&pixel_to_ray),
                 previous_world_to_pixel: top_rows(&previous.unwrap_or(world_to_window)),
                 frame: push_constants.frame,
-                flags: if previous.is_some() { UPSCALE_HISTORY } else { 0 } | if self.fast_upscale { UPSCALE_FAST } else { 0 },
+                flags: if previous.is_some() { UPSCALE_HISTORY } else { 0 } | if self.fast_upscale { UPSCALE_FAST } else { 0 } | if sharpen { UPSCALE_SHARPENED } else { 0 },
                 // Smoother once the view settles, quicker to catch up while it moves
                 most: if self.still_frames >= 2 { 12.0 } else { 4.0 },
-                padding: 0.0,
+                sharpness: self.sharpness.clamp(0.0, 1.0),
             };
             builder.push_constants(pipeline.layout().clone(), 0, constants).unwrap();
+            if sharpen {
+                sharpen_constants = Some(UpscaleConstants { flags: UPSCALE_SHARPEN, ..constants });
+            }
         } else {
             self.last_world_to_window = None;
         }
@@ -7487,6 +7795,17 @@ impl App {
                     1,
                 ])
                 .unwrap();
+        }
+        // The other frame's set reads as its history what this frame's gathering just wrote
+        if let Some(constants) = sharpen_constants {
+            builder
+                .bind_descriptor_sets(PipelineBindPoint::Compute, pipeline.layout().clone(), 0, vec![rcx.images.upscale_sets[1 - parity].clone()])
+                .unwrap()
+                .push_constants(pipeline.layout().clone(), 0, constants)
+                .unwrap();
+            unsafe {
+                builder.dispatch([resample_extent[0].div_ceil(8), resample_extent[1].div_ceil(8), 1]).unwrap();
+            }
         }
 
         let mut info = BlitImageInfo::images(
@@ -8149,6 +8468,85 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TRAVERSE: &str = include_str!("../shaders/traverse.comp");
+
+    /// Fine detail's flags and the view's room for its distances are where the shader looks for
+    /// them, and the view's still within what the uniform buffer has room for
+    #[test]
+    fn fine_detail_flags_match_the_shader() {
+        assert!(TRAVERSE.contains(&format!("const uint FLAG_DETAIL = 1u << {};", FLAG_DETAIL.trailing_zeros())));
+        assert!(TRAVERSE.contains(&format!("const uint FLAG_SMOOTH_GROUND = 1u << {};", FLAG_SMOOTH_GROUND.trailing_zeros())));
+        assert_eq!(FLAG_DETAIL & (FLAG_SHADOWS | FLAG_AO | FLAG_GI | FLAG_SUNBEAMS | FLAG_GRASS | FLAG_WATER | FLAG_SMOOTH | FLAG_WIND | FLAG_SHAFTS | FLAG_REFLECTIONS), 0);
+        assert!(TRAVERSE.contains(&format!("const uint FLAG_SMOOTH_TERRAIN = 1u << {};", FLAG_SMOOTH_TERRAIN.trailing_zeros())));
+        assert_eq!(FLAG_SMOOTH_GROUND & (FLAG_DETAIL | FLAG_REFLECTIONS), 0);
+        assert_eq!(FLAG_SMOOTH_TERRAIN & (FLAG_DETAIL | FLAG_SMOOTH_GROUND | FLAG_REFLECTIONS), 0);
+        assert!(TRAVERSE.contains(&format!("const uint CACHE_WORDS = TERRAIN ? {TERRAIN_LIGHT_CACHE_WORDS}u : {LIGHT_CACHE_WORDS}u;")));
+        // Two matrices, eight vectors, and the detail's
+        assert_eq!(std::mem::size_of::<View>(), 2 * 64 + 8 * 16 + 16);
+        let view = &TRAVERSE[TRAVERSE.find("uniform View {").unwrap()..];
+        assert!(view[..view.find("} view;").unwrap()].trim_end().ends_with("vec4 detail;"));
+        // shafts.comp skips what's between the matrices and the detail, eight vectors
+        let shafts = include_str!("../shaders/shafts.comp");
+        let view = &shafts[shafts.find("uniform View {").unwrap()..];
+        let view = &view[..view.find("} view;").unwrap()];
+        assert!(view.contains("vec4 unused[8];") && view.trim_end().ends_with("vec4 detail;"));
+    }
+
+    /// upscale.comp's flags are the ones sent, the sharpening pass among them, and its push
+    /// constants still fit in the 128 bytes every card has room for
+    #[test]
+    fn upscale_flags_match_the_shader() {
+        let upscale = include_str!("../shaders/upscale.comp");
+        for (name, value) in [("UPSCALE_HISTORY", UPSCALE_HISTORY), ("UPSCALE_FAST", UPSCALE_FAST), ("UPSCALE_SHARPEN", UPSCALE_SHARPEN), ("UPSCALE_SHARPENED", UPSCALE_SHARPENED)] {
+            assert!(upscale.contains(&format!("const uint {name} = {value};")), "{name}");
+        }
+        assert_eq!([UPSCALE_HISTORY, UPSCALE_FAST, UPSCALE_SHARPEN, UPSCALE_SHARPENED].iter().fold(0, |a, f| a | f).count_ones(), 4);
+        assert!(std::mem::size_of::<UpscaleConstants>() <= 128);
+        assert!(upscale.contains("float sharpness;"));
+    }
+
+    /// The materials split into sub-voxels are the rock, leaves and ground worldgen makes, by id
+    #[test]
+    fn fine_detail_materials_match_worldgen() {
+        use worldgen::material::*;
+        let ids = |ms: &[u8]| ms.iter().map(|m| format!("m == {m}u")).collect::<Vec<_>>().join(" || ");
+        assert!(TRAVERSE.contains(&ids(&[STONE, ROCK, SANDSTONE, LIMESTONE, SLATE, BASALT])));
+        assert!(TRAVERSE.contains(&format!("m == {LEAVES}u || (m >= {LEAVES_DARK}u && m <= {LEAVES_RED}u) || m == {PINE}u || m == {BLOSSOM}u || m == {WILLOW}u || m == {PALM_LEAF}u || m == {LEAVES_LIME}u || m == {LEAVES_CRIMSON}u")));
+        assert!(TRAVERSE.contains(&ids(&[GRASS, DIRT, SAND, SNOW, GRAVEL, JUNGLE_GRASS, CLAY_BANK])));
+        assert_eq!((LEAVES_DARK, LEAVES_RED), (13, 16));
+    }
+
+    /// The table of leaf outlines in the shader is the pointed ovals it says, turned eight ways, big
+    /// and smaller, worked out here the same way: so every leaf of the same voxel comes out the same
+    /// every frame and every run, and each fits its 8x8 cell with room round it
+    #[test]
+    fn leaf_shapes_are_the_ovals_they_say() {
+        let table = &TRAVERSE[TRAVERSE.find("LEAF_SHAPES[16] = uvec2[16](").unwrap()..];
+        let table = &table[..table.find(");").unwrap()];
+        let words: Vec<u64> = table.split("0x").skip(1).map(|w| u64::from_str_radix(&w[..8], 16).unwrap()).collect();
+        assert_eq!(words.len(), 32);
+        for (n, (len, wide)) in [(4.4f64, 2.8f64), (3.4, 2.1)].into_iter().enumerate() {
+            for k in 0..8 {
+                let (ay, ax) = (k as f64 * std::f64::consts::PI / 8.0).sin_cos();
+                let mut shape = 0u64;
+                for j in 0..8 {
+                    for i in 0..8 {
+                        let (qx, qy) = (i as f64 + 0.5 - 4.0, j as f64 + 0.5 - 4.0);
+                        let x = (qx * ax + qy * ay) / len;
+                        let w = if x > 0.0 { wide * (1.0 - 0.6 * x) } else { wide };
+                        let y = (-qx * ay + qy * ax) / w;
+                        if x * x + y * y < 1.0 {
+                            shape |= 1 << (j * 8 + i);
+                        }
+                    }
+                }
+                let at = (n * 8 + k) * 2;
+                assert_eq!(words[at] | words[at + 1] << 32, shape, "shape {}", n * 8 + k);
+                assert!(shape.count_ones() >= 12, "shape {} is a leaf, not a speck", n * 8 + k);
+            }
+        }
+    }
 
     /// Walking down a cave lit by a torch every few meters, far more than STILL_LIGHTS of them in
     /// sight, the lights sent never go over STILL_LIGHTS, the nearest is always lit full, and none
