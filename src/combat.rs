@@ -16712,6 +16712,18 @@ impl Combat {
         // Where things are coming down, a slim line round as far as they reach, see
         // effects::aim_ring()
         for &(at, radius) in &self.marks {
+            // Seen from close by, or from inside it, a big one's drawn finer and thinner, in four
+            // quarters, so it's a line on the ground rather than a broad band, see
+            // effects::AIM_NEAR_FROM; further off, whole, wide enough to read
+            let near = (at - view.eye).xy().norm() < (radius + crate::effects::AIM_NEAR) * vpm;
+            if let Some((index, res)) = crate::effects::aim_arc_for(radius).filter(|_| near) {
+                let (model, arc) = self.model_at(index);
+                for q in 0..4 {
+                    let turn = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), q as f64 * FRAC_PI_2);
+                    add(at, place(model, arc, res, Vector3::zeros(), at, turn, vpm, radius, MOVING).tinted(TINT_LIT).skinned(crate::effects::AIM_SKIN));
+                }
+                continue;
+            }
             let (index, res) = crate::effects::aim_ring_for(radius);
             let (model, ring) = self.model_at(index);
             add(at, place(model, ring, res, Vector3::zeros(), at, UnitQuaternion::identity(), vpm, radius, MOVING).tinted(TINT_LIT).skinned(crate::effects::AIM_SKIN));
