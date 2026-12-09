@@ -6,65 +6,36 @@ the commit it landed in.
 
 ## Queued
 
-29-34 RUNNING again (2026-12-09, "Continue"), after a pause (2026-12-06, "stop"): each worktree (moonlamps, quietgather, longcaves, softsounds, lightfixes, smallfixes) brought up to AVI with the look work first, then finished, merged into AVI. Items 20-28 are done and in AVI, see Done.
+Nothing queued: 29-34 done and in AVI (2026-12-09), see Done.
 
-29. **Moon phases that differ** (2026-12-06, "make moon phases differ"). RUNNING. The moon already
-    goes round 8 nights (daynight.rs), but each night should look and feel clearly different: a
-    visible crescent, half, gibbous, full and new moon in the sky, and night light to match.
-
-30. **No messages when gathering** (2026-12-06, "remove the on screen messages when farming, like
-    Dug Out and etc"). RUNNING. Drop the text rising off the crosshair when gathering ("Dug out",
-    "+8 Wood" and the like, building.rs popups).
-
-31. **Long caves with torches** (2026-12-06, "add caves that stretch for longer periods, they
-    should have some torches too"). RUNNING. Caves that run on a long way underground, lit here
-    and there by torches on their walls.
-
-32. **Brighter road lights** (2026-12-06, "make road lights brighter"). RUNNING. The lamps along
-    the roads (worldgen/roads.rs) give more light.
-
-33. **Soft sounds instead of the bells** (2026-12-06, "remove these, make something else, that is
-    not that horrible to listen", then "soft sounds are the 1 rule"). RUNNING. The bells that
-    aren't bell weapons (the dusk/night warning, the gate and portal being placed, the Censer's
-    Ember Knell, the Nova and Beacon powers, the target-mark chime) replaced by soft, pleasant
-    sounds. Rule from now on: every sound soft.
-
-34. **The loose ends** (2026-12-06, "continue with all in backlog"). RUNNING, all of the list
-    below but the pistol question (asked of the user), the fishing rod and finer models for every
-    creature (new work, not fixes).
-
-Still owed: a quiet-machine frame-time A/B of everything merged since
-2026-11-24.
+Still owed: a quiet-machine frame-time A/B of everything merged since 2026-11-24.
 
 ## Loose ends (found along the way, not yet asked for)
 
-- Distant explosions may not be drawn: the game draws at most 140 objects a frame, nearest first,
-  so a cannon blast's fireball 16 m off can drop out in busy scenes.
-- At 1280×600 the inventory's item card runs off the bottom of the window.
-- The Beacon power lands about 19 m off when cast downward off a ledge.
-- The Stormbell looks faint by day (bolts are now brighter by day, b2bd43e5; the jellyfish itself
-  wasn't touched).
-- The kraken's arms are chunky. Fish look dark underwater. There's no fishing rod.
-- Glass doesn't let sunlight through.
-- Demi-boss hitboxes aren't scaled with their size.
 - Should pistols also get the powder-gun damage boost?
-- A clean frame-time A/B, with the machine quiet, of everything merged since 2026-11-24. The
-  flail's whip chain measured about 3.5 ms worse on the slowest 1% of frames under load.
-- Bell *sounds* that aren't bell weapons are still in: the dusk/night warning bell, the gate and
-  portal being placed, the Censer's Ember Knell, the Nova and Beacon powers, the target-mark
-  chime. Ask the user whether any of those should go too.
-- Water: a lake or river pool deeper than about 15.9 m inland would be held to sea level near the
-  camera (its level overflows a byte). Rapids that have never flowed lack their white churn. Night
-  is so dark water shows only by the moon's reflection.
+- There's no fishing rod.
 - Finer models: only the weapon in hand, the arms, wolves and the Grave Knight are at 2×. Weapons
   on the ground and in stalls, foes' weapons and every other creature are at the old grid. Doing
   all creatures at 2× would be about 185 MB, over the 150 MB cap; 1.5× about 78 MB. The new wood
   grain may be too contrasty.
-- The flail's new haft and head models aren't in `assets/models/exported.txt` until an
-  `--export-models` run.
-- The Judgment Bolt and Stormrunner aim rings are big solid red bands up close.
-- Loading screen: going through a gate still freezes 0–175 ms behind black before it shows; a
-  faint ring banding in the background glow.
+- A clean frame-time A/B, with the machine quiet, of everything merged since 2026-11-24. The
+  flail's whip chain measured about 3.5 ms worse on the slowest 1% of frames under load; the road
+  lamps about +0.2 ms near them on the RTX 4050.
+- Harsh sounds still in (soft sounds are the user's first rule; ask which to soften): Clang on
+  parries, Shing (blade crescent), Zap and the storm cast, the crossbow's Ratchet on every reload,
+  Coins, Crackle, Ricochet, the gloomwing's Screech, Summon (a wind-chime recording), Bang (a door
+  beaten, the loudest sound in the game), Place and Squelch; the guns are loud by design.
+- "Timber! It's coming down your way: get clear!" still shows when a tree falls toward you; ask
+  whether it counts as gathering chatter.
+- The Stormbell is now storm-grey with white cloud on top (to read by day); one line in sky.rs if
+  the user wants it whiter. The full moon's glow is big and bright; easy to turn down.
+- ssets/models/exported.txt is about 920 lines behind the code's models (other weapons and
+  creatures), until a full --export-models run; the new Stormbell, kraken tips and thin rings too.
+- A 2 GB card: a world centred on a long cave in hilly ground sits a little past the planned
+  starting brick room (+3.4%, about 28 MB); worth a look on the GTX 960.
+- A weapon card with even more effects than the longest tried could still be clipped at 1280×600.
+- The camera dropped to the water at one cliff view in 2 of about 12 hidden runs (2026-12-03),
+  maybe the player falling; unproven.
 
 ## Not committed in the main checkout (the user's own)
 
@@ -72,6 +43,24 @@ Still owed: a quiet-machine frame-time A/B of everything merged since
 - `assets/models/armored_skeleton/base.vox`: a model edit.
 
 ## Done (latest first)
+
+- Items 29-34 (2026-12-06, then "Continue" 2026-12-09), merged into AVI:
+  - Long caves with torches (31): winding systems from hillside mouths, ~880 m of tunnel on
+    average, branches, chambers and great halls, wall torches with dark stretches between, ore
+    veins, nests, camps and lairs; --set long_cave=1|mouth|hall, long_caves=off. Merge 62db8aad.
+  - Moon phases that differ (29) and brighter road lamps (32): crescent to full in the sky, night
+    light and sky by phase, more stars on dark nights, --set moon=; iron lamps reach 15 m, town
+    lantern posts twice as bright. Merge af55fd33.
+  - Loose ends, gameplay and UI (34): weapon cards in two columns in short windows, the Beacon off
+    a ledge, demi-boss hit test, deep lakes keep their level (16-bit), still rapids churn, flail
+    models listed, loading screen up as a gate goes dark, glow dithered. Merge 3d24322a.
+  - No messages when gathering (30): nothing rises off the crosshair; a wrong-tool notice shows
+    once. Merge ef6c5146.
+  - Loose ends, visual (34): far blasts always drawn, light through glass, a darker Stormbell that
+    reads by day, lit fish, water at night, thin aim rings up close, tapering kraken arms. Merge
+    d0820c25.
+  - Soft sounds instead of the bells (33): horn, hum, smoulder, glow and pluck in place of every
+    bell and chime. Merge 5b50d397.
 
 - The look work, items 23, 24, 25, 27 and 28, merged from `finedetail` into AVI (2026-12-07, "lets merge finedtail and main"), merge 8ef5b9b5: golden-hour light, calmer grass and gentle wind, fuller leaves, rock shaped and coloured like the reference, fine detail near you (High and Ultra), smooth ground and smooth light, sharper High. Old saves' rock comes out different.
 
