@@ -2057,6 +2057,8 @@ impl Placed {
             terrain.seed = seed;
         }
         let rivers = Arc::new(RiverCache::default());
+        // `--set long_caves=off` leaves the long caves out, for comparing, see worldgen\longcaves.rs
+        worldgen::dig_long_caves(setting("long_caves").is_none_or(quality::said_on));
         // For trying out a dungeon: `--set dungeon=1` starts at the way into the nearest one
         let dungeon = setting("dungeon").and_then(|_| {
             let (_, landscape) = build_world(scene, &terrain, INITIAL_VOXEL_RESOLUTION, [0, 0], &rivers);
@@ -2077,6 +2079,21 @@ impl Placed {
             let c = landscape?.nearest_cave_camp([112.0, 112.0], worldgen::Folk::named(kind), room)?;
             println!("Cave camp: {:?} at {:.0}, {:.0}, {:.1}, room {:.1} m, {} bandits and {} brutes", c.folk, c.fire[0], c.fire[1], c.fire[2], c.room, c.bandits, c.brutes);
             Some(c)
+        });
+        // `--set long_cave=1` starts in the nearest long cave, a few steps short of a torch on the
+        // wall of its trunk well in, looking on along it; `long_cave=mouth` out in front of its
+        // mouth looking in, `long_cave=hall` in its great hall, see worldgen\longcaves.rs
+        let long_cave_view = setting("long_cave").filter(|_| dungeon.is_none() && cavern.is_none() && cave_camp.is_none());
+        let long_cave = long_cave_view.and_then(|_| {
+            let c = worldgen::nearest_long_cave(&terrain, [112.0, 112.0], &rivers)?;
+            println!("Long cave: its mouth at {:.0}, {:.0}, {:.1}, {:.0} m of ways, {} mouths, {} torches", c.mouth[0], c.mouth[1], c.mouth[2], c.length, c.mouths, c.torches);
+            Some(c)
+        });
+        let long_cave_spot = long_cave.as_ref().map(|c| match (long_cave_view, c.inside, c.hall) {
+            (Some("mouth"), ..) => [c.mouth[0] - c.into[0] * 6.0, c.mouth[1] - c.into[1] * 6.0],
+            (Some("hall"), _, Some((floor, ..))) => [floor[0], floor[1]],
+            (_, Some((eye, _)), _) => [eye[0], eye[1]],
+            _ => [c.mouth[0], c.mouth[1]],
         });
         // `--set town=1` starts in the square of the nearest town, `town=far` past the end of one of
         // its streets, looking down it, `town=stall` in front of a merchant's stall on its square,
@@ -2194,6 +2211,7 @@ impl Placed {
             .or(dungeon.map(|d| [d[0], d[1]]))
             .or(cavern.map(|(floor, ..)| [floor[0], floor[1]]))
             .or(cave_camp.map(|c| [c.fire[0], c.fire[1]]))
+            .or(long_cave_spot)
             .or(town.map(|(square, _)| [square[0], square[1]]))
             .or(royal.as_ref().map(|r| {
                 // Out in front of it, there's room in the world for the view of it from there
@@ -2346,6 +2364,29 @@ impl Placed {
                 let whole = voxels_to_camera(eye + Vector3::new(origin[0] as f64, origin[1] as f64, 0.0), [widest, widest, terrain.size()[2]]);
                 println!("Passage view: --set camera={},{},{} --set look_at={},{},{}", whole.x, whole.y, whole.z, target.x, target.y, target.z);
             }
+        } else if let Some(c) = &long_cave {
+            let vpm = world.voxels_per_meter as f64;
+            let at = |p: [f32; 3]| Vector3::new(p[0] as f64 * vpm - origin[0] as f64, p[1] as f64 * vpm - origin[1] as f64, p[2] as f64 * vpm);
+            let up = |m: f64| Vector3::new(0.0, 0.0, m * vpm);
+            let into = Vector3::new(c.into[0] as f64, c.into[1] as f64, 0.0);
+            let ground = |p: Vector3<f64>| (0..world.size[2] as i64).rev().find(|&z| !worldgen::is_passable(world.material_at(p.x as i64, p.y as i64, z))).unwrap_or(0) as f64;
+            let (eye, target) = match (long_cave_view, c.inside, c.hall) {
+                // Out in front of its mouth, on the ground there, looking in
+                (Some("mouth"), ..) => {
+                    let out = setting("long_cave_out").and_then(|v| v.parse::<f64>().ok()).unwrap_or(10.0);
+                    let e = at(c.mouth) - into * out * vpm;
+                    (Vector3::new(e.x, e.y, ground(e) + 1.7 * vpm), at(c.mouth) + up(1.2))
+                }
+                // Near the way in to its great hall, looking across it
+                (Some("hall"), _, Some((floor, back, wide))) => (at(floor) + Vector3::new(back[0] as f64, back[1] as f64, 0.0) * wide as f64 * 0.7 * vpm + up(1.7), at(floor) + up(1.0)),
+                (_, Some((eye, look)), _) => (at(eye) + up(1.6), at(look) + up(1.1)),
+                _ => (at(c.mouth) + into * 2.0 * vpm + up(1.6), at(c.mouth) + into * 10.0 * vpm + up(1.2)),
+            };
+            camera.position = voxels_to_camera(eye, world.size);
+            camera.look_at(voxels_to_camera(target, world.size));
+            let whole = voxels_to_camera(eye + Vector3::new(origin[0] as f64, origin[1] as f64, 0.0), [widest, widest, terrain.size()[2]]);
+            let look = voxels_to_camera(target, world.size) - camera.position;
+            println!("Long cave view: --set camera={},{},{} --set look={},{},{}", whole.x, whole.y, whole.z, look.x, look.y, look.z);
         } else if let Some(c) = cave_camp {
             // Back along the way in from the fire, as far as there's room, looking at it
             let vpm = world.voxels_per_meter as f64;
@@ -2615,7 +2656,7 @@ impl Placed {
             camera.look_at(target);
         }
         let down_in_chasm = chasm.is_some() && matches!(crevice_view, Some("bottom" | "demi" | "fight"));
-        let indoors = dungeon.is_some() || cavern.is_some() || cave_camp.is_some() || town.is_some() && underground || royal.is_some() && inside_castle || sunken.is_some() && in_city || down_in_chasm;
+        let indoors = dungeon.is_some() || cavern.is_some() || cave_camp.is_some() || long_cave.is_some() && long_cave_view != Some("mouth") || town.is_some() && underground || royal.is_some() && inside_castle || sunken.is_some() && in_city || down_in_chasm;
         // Into the world that moves on from here a strip at a time
         let (world, pieces, river_springs) = match &landscape {
             Some(landscape) => into_window(world, landscape),

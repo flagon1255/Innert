@@ -9,6 +9,8 @@ mod castles;
 mod crags;
 pub use crags::carve_crags;
 mod dragonlair;
+mod longcaves;
+pub use longcaves::{dig_long_caves, nearest_long_cave};
 mod ravines;
 mod roads;
 mod towns;
@@ -1869,11 +1871,15 @@ enum Placement {
     Clear,
     /// In the hollows cut out of the ground, like crystals in caves
     Inside,
+    /// In the ground round the hollows cut out of it, never in them, like ore in a cave's walls:
+    /// it goes after the hollows that are to be left open
+    Vein,
 }
 
 /// A piece of a tree, plant, rock or building, in meters: a capsule whose radius goes linearly
 /// from `radius_a` at `a` to `radius_b` at `b` (a sphere when they're the same point), a flat
 /// ellipse like a leaf, or a box.
+#[derive(Clone, Copy)]
 struct Shape {
     a: Vec3,
     b: Vec3,
@@ -5136,6 +5142,7 @@ impl Terrain {
                                     Placement::Clear => true,
                                     Placement::Carve => ground,
                                     Placement::Inside => carved,
+                                    Placement::Vein => ground && !carved,
                                 };
                                 if !applies || (0..3).any(|i| p[i] < shape.min[i] - voxel || p[i] > shape.max[i] + voxel) {
                                     continue;
@@ -5392,6 +5399,8 @@ impl Terrain {
             }
             let shut: Vec<[f32; 4]> = royal.iter().chain(&cities).copied().collect();
             objects.extend(self.caves(&mut features, &royal, &cities));
+            // Long cave systems, winding on for hundreds of meters, see longcaves.rs
+            objects.extend(self.long_caves(&mut features, rivers));
             objects.extend(self.waterfall_caves(&mut features));
             objects.extend(self.ravines(&mut features, &shut));
             // The roads' bridges and signposts, see roads.rs
@@ -8471,6 +8480,8 @@ mod tests {
         let settings = TerrainSettings { width_m: 224, height_m: 64, voxels_per_meter: 16, seed: 1, grass_tufts: true };
         let cache = RiverCache::default();
         leave_cores(2);
+        // `LONG_CAVES=off` without the long caves, for comparing
+        dig_long_caves(std::env::var("LONG_CAVES").map_or(true, |v| v != "off"));
         let side = 224 * 16;
         for strip in [128u32, 256] {
             let mut took = Vec::new();
@@ -8545,6 +8556,7 @@ mod tests {
     fn generating_takes() {
         let settings = TerrainSettings { width_m: 224, height_m: 64, voxels_per_meter: 16, seed: 1, grass_tufts: true };
         let cache = RiverCache::default();
+        dig_long_caves(std::env::var("LONG_CAVES").map_or(true, |v| v != "off"));
         let side = 224 * 16;
         // The last round the fallen city nearest the start, see undercity.rs
         for origin in [[0, 0], [side, 0], [0, side], [-side, -side], [2 * side, side], [2560, 13312]] {
