@@ -25,6 +25,19 @@ const uint FLAG_WIND = 128;
 const uint FLAG_SHAFTS = 256;
 // Water and metal mirror the world round them, not just the sky
 const uint FLAG_REFLECTIONS = 1u << 16;
+// Rock and leaves near the camera drawn in sub-voxels, four to a voxel each way, see detailHit()
+const uint FLAG_DETAIL = 1u << 17;
+// The sides of steps of ground lit as their tops, see shadeSurface()
+const uint FLAG_SMOOTH_GROUND = 1u << 18;
+// Natural ground and rock lit as smooth land over many voxels, see terrainCorners()
+const uint FLAG_SMOOTH_TERRAIN = 1u << 19;
+// The three above are only in the pipelines made with these true, FINE for fine detail, SMOOTH for
+// smooth ground and TERRAIN for smooth land, see HotReloadComputePipeline::specialized(): in the
+// others the driver leaves out everything that's only for them, so the shader's as quick as it was
+// before them while they're off
+layout(constant_id = 0) const bool FINE = false;
+layout(constant_id = 1) const bool SMOOTH = false;
+layout(constant_id = 2) const bool TERRAIN = false;
 
 // Has to match the material ids in src\worldgen.rs
 const uint MAT_GRASS = 1;
@@ -45,6 +58,19 @@ const float REFLECTION_REACH = 80.0;
 
 // How much sunlight thin leaves let through
 const float TRANSLUCENCY = 0.8;
+// Light in a crown, see throughLeaves() and leafScatter(). A crown's leaves aren't a wall: light
+// gets in between them and through them, less the deeper in, LEAF_DENSITY being how quickly (per
+// meter of leaves, so about 60 % is left a meter in and a quarter after three). Followed
+// through the leaves at most LEAF_REACH meters, and out of them once there's LEAF_GAP meters of air.
+const float LEAF_DENSITY = 0.5;
+const float LEAF_REACH = 3.0;
+const float LEAF_GAP = 0.4;
+// What of the sunlight that gets into a crown its leaves scatter onto each other, and of the sky's
+const float LEAF_SCATTER = 0.35;
+const float LEAF_SKY = 0.8;
+// The light through a crown is worked out again only on every this many times the light straight
+// on a face of leaves is, as it changes slowly and takes a walk through the leaves each way
+const uint LEAF_INTERVAL = 4;
 
 // Haze: how far along each ray it's gathered (in meters), at how many points, and how quickly
 // it thins out going up (meters for it to get e times thinner)
@@ -101,6 +127,10 @@ layout(set = 3, binding = 8) uniform View {
     // The colours the realm's sky is tinted towards, straight up and round the horizon, and how far,
     // see sky_tint() in src\main.rs
     vec4 realmSky[2];
+    // Fine detail, see detailHit(): x how far in meters voxels are split four ways each way, y how
+    // far two ways, past which they're whole, z: what to leave out or show for checking it, w: 1 if
+    // it's on at all
+    vec4 detail;
 } view;
 
 // No more than 128 bytes, see View
@@ -259,14 +289,18 @@ layout(set = 3, binding = 5) readonly buffer Lights {
 // stays right when the world moves on to another piece of it.
 // Then the light straight on the face, see cachedDirect(): the frame it was last worked out plus
 // one (0 for never), how much of the sun reaches it, the light from the flames and crystals that
-// stay put (red, green and blue), and for leaves how much sunlight comes through from behind. The
-// last five as floats. Last, the shape of the surface round the face, see packShape(), 0 for not
-// worked out yet.
+// stay put (red, green and blue), as floats, and for leaves how much of the sun and of the sky gets
+// into the crown as far as the face, two 16-bit fractions, see directLight(). Last, the shape of
+// the surface round the face, see packShape(), 0 for not worked out yet.
 layout(set = 3, binding = 6) buffer LightCache {
     uint cache[];
 };
-// Has to match LIGHT_CACHE_WORDS in main.rs
-const uint CACHE_WORDS = 13;
+// Then, only with TERRAIN, for natural ground and rock with FLAG_SMOOTH_TERRAIN, the way the land
+// faces and how open it is at the face's four corners, see terrainCorners(): two words of normals,
+// 16 bits each, and one of how open, a byte each, 0 for not worked out yet.
+// Has to match LIGHT_CACHE_WORDS and TERRAIN_LIGHT_CACHE_WORDS in main.rs. However many words a
+// cache was made with, the entries are as many as fit in it.
+const uint CACHE_WORDS = TERRAIN ? 16u : 13u;
 const uint CACHE_PROBES = 8;
 const float CACHE_SCALE = 1024.0;
 // Once a face has this many samples it only takes the odd one more, so it can follow changes
@@ -677,6 +711,12 @@ vec3 realmGrade(vec3 albedo, vec3 p) {
     return albedo;
 }
 
+// Set while working out the colour of land lit as smooth land, see FLAG_SMOOTH_TERRAIN: each voxel
+// is then hardly a different shade from the next, so the grid doesn't show in it
+bool g_soft_albedo = false;
+// And whether its colour's painted on, see rockColor()
+bool g_flowing = false;
+
 vec3 materialAlbedo(uint material, uvec3 coord) {
     vec3 color = pow(PALETTE[min(material, PALETTE_SIZE - 1)], vec3(2.2));
     // Every voxel is a slightly different shade, so the voxels show even on flat ground. Clumps of
@@ -685,6 +725,12 @@ vec3 materialAlbedo(uint material, uvec3 coord) {
     float clump = float(hash(coord / 4 + 7919u) & 0xFFu) / 255.0;
     float region = float(hash(coord / 16 + 104729u) & 0xFFu) / 255.0;
     color *= mix(vec3(1.06, 1.0, 0.9), vec3(0.94, 1.0, 1.08), region);
+    // Rock painted on smoothly from voxel to voxel has only the faintest shade of its own, see
+    // rockColor()
+    if (g_flowing)
+    return color * (0.97 + 0.04 * fine);
+    if (g_soft_albedo)
+    return color * (0.88 + 0.04 * fine + 0.16 * clump);
     return color * (0.86 + 0.18 * fine + 0.10 * clump);
 }
 
@@ -699,6 +745,9 @@ struct Hit {
     vec3 local_normal; // The normal in the animal's own voxels, the same as normal for the world
     float t; // Distance along the (normalized) ray
     ivec3 shift; // For leaves blown aside by the wind, how far from where they grow, see voxelHit()
+    // A hit on a sub-voxel of fine detail, FINE_HIT and what's packed with it, see detailHit(),
+    // else 0. The face above is then the whole voxel's face it's lit as.
+    uint fine;
 };
 
 // Whether a ray stops at this voxel of a stored brick
@@ -715,9 +764,24 @@ bool sways(uint material) {
         || material == 17u || material == 18u || material == 25u || material == 26u || material == 87u || material == 88u;
 }
 
-// Leaves only sway this many meters from the camera, as further off it's too small to see and
-// costs as much as near by
-const float SWAY_REACH = 30.0;
+// Leaves and grass only sway this many meters from the camera, as further off it's too small to see
+// and costs as much as near by, and less and less of them past SWAY_CALM
+const float SWAY_REACH = 20.0;
+const float SWAY_CALM = 8.0;
+// The wind leans whole patches of leaves and grass this many meters across together, a voxel
+// downwind, so a bough or a clump of grass leans over as one rather than its voxels sliding about
+const float SWAY_PATCH = 1.5;
+// Gusts roll downwind this many meters apart, at this many meters a second
+const float GUST_LENGTH = 26.0;
+const float GUST_SPEED = 1.4;
+// What swayed at most this many seconds ago is still taken to be moving, see shade()
+const float SWAY_SETTLE = 0.4;
+// From GRASS_BLEND_FROM to GRASS_BLEND_TO meters from the camera the tufts of grass take on the
+// colour of the ground they grow from, as further off a blade a voxel across is about a pixel and
+// only glitters, see hitAlbedo(). They're still there, as without them the ground between them
+// shows, dark in their shade.
+const float GRASS_BLEND_FROM = 5.0;
+const float GRASS_BLEND_TO = 20.0;
 // Only for what the camera sees: shadows and bounce light come from the leaves as they grow,
 // as tracing those rays through swaying leaves too costs much more
 bool g_sway = true;
@@ -727,19 +791,28 @@ bool g_sway = true;
 bool g_clear_leaves = true;
 const float LEAF_CLEAR = 1.1;
 bool isFoliage(uint material);
+vec3 leafScatter(vec3 normal, vec3 albedo, vec2 lit, float sun);
 
-// How far leaves and flowers at `p`, in voxels of the main world, are blown aside right now: a
-// voxel either way along x and y, or not at all. A wind blowing mostly along x rolls across the
-// land in waves and gusts, the same over a patch of voxels, so a whole bit of a tree crown leans
-// over together.
-ivec3 sway(vec3 p) {
+// How far leaves and flowers at `p`, in voxels of the main world, are blown aside at `t` seconds:
+// a voxel downwind, along x, or not at all. Slow, broad gusts roll across the land, and each patch
+// SWAY_PATCH meters across leans over as one when a gust strong enough for it comes by and stands
+// up again once it's gone, so a bough or a clump of grass leans a little now and then rather than
+// rippling. Further from the camera fewer patches give way, none past SWAY_REACH.
+ivec3 sway(vec3 p, float t) {
+    float vpm = float(max(pc.world_size.w, 1u));
     // In meters across the whole landscape, so it carries on when the world moves on
-    p = (p + vec3(pc.window.xy, 0)) / float(max(pc.world_size.w, 1u));
-    float t = pc.haze.y;
-    float gust = 0.65 + 0.35 * sin(t * 0.21 + p.x * 0.013);
-    float wave = sin(p.x * 0.55 + p.y * 0.25 - t * 1.9 + p.z * 0.4) + 0.45 * sin(p.y * 0.7 - p.x * 0.2 - t * 3.1);
-    vec2 d = vec2(1.0, 0.45) * wave * gust;
-    return ivec3(round(d), 0);
+    vec3 m = (p + vec3(pc.window.xy, 0)) / vpm;
+    ivec3 clump = ivec3(floor(m / SWAY_PATCH));
+    vec3 middle = (vec3(clump) + 0.5) * SWAY_PATCH;
+    vec3 off = middle - (view.pixelToRay[3].xyz + vec3(pc.window.xy, 0)) / vpm;
+    float far = smoothstep(SWAY_CALM, SWAY_REACH, length(off));
+    // The gusts' fronts bend a little across the wind, and they come stronger and weaker over a
+    // minute or so
+    float along = middle.x + 0.3 * middle.y + 5.0 * sin(middle.y * 0.045);
+    float gust = (0.5 + 0.5 * sin((along - t * GUST_SPEED) * (6.2831853 / GUST_LENGTH))) * (0.8 + 0.2 * sin(t * 0.09 + middle.x * 0.01));
+    // Each patch gives way to a gust of a strength of its own, so they don't all go at once
+    float give = 0.45 + 0.3 * float(hash(uvec3(clump) + uvec3(4099u)) & 255u) / 255.0;
+    return gust > give + 0.6 * far ? ivec3(1, 0, 0) : ivec3(0);
 }
 
 // Whether a ray stops at a voxel of a stored brick, `cell` being the cell of its `brick`. Where
@@ -771,7 +844,7 @@ bool voxelHit(uint level, uint cell, ivec3 brick, uvec3 coord, bool through_wate
     float reach = SWAY_REACH * float(max(pc.world_size.w, 1u));
     if (dot(to_camera, to_camera) > reach * reach)
     return here;
-    ivec3 d = sway(p);
+    ivec3 d = sway(p, pc.haze.y);
     if (d == ivec3(0))
     return here;
     if (here && !sways(brickMaterial(level, cell, local)))
@@ -788,12 +861,606 @@ bool voxelHit(uint level, uint cell, ivec3 brick, uvec3 coord, bool through_wate
     return true;
 }
 
+// Fine detail. Near the camera, voxels of rock and leaves are drawn split into 4x4x4 sub-voxels,
+// 64 to a meter, made up as a ray comes to them from the voxel itself: what it is, which of its
+// sides are open to the air, and where it is in the whole landscape. Rock is carved in from its
+// open sides into lumps, ledges and cracks, leaves are made into separate leaves with gaps between
+// them that light and rays go through. Nothing's kept: the voxels are all there is to it, so it
+// always matches the world as it is, built on or blown apart, and costs no memory. Only rays from
+// the camera see it; shadows, bounce light and reflections go by the whole voxels.
+// Set while tracing what the camera sees, with FLAG_DETAIL
+bool g_detail = false;
+// Set while working out the sunlight on what the camera sees, with FLAG_DETAIL: its rays to the
+// sun go between the leaves near the camera, though not between the sub-voxels of anything else
+bool g_leaf_light = false;
+// How many more voxels the ray being traced may look at the sub-voxels of: past that it meets the
+// whole voxels, so a ray deep into a tree's crown doesn't cost far more than one onto its edge
+int g_detail_left = 0;
+// For the rays from the camera, and for those to the sun, which only need the leaves at the edge
+// of a crown to let the light in
+const int DETAIL_VOXELS = 6;
+const int DETAIL_SUN_VOXELS = 3;
+// Set when the ray from the camera went through a gap between leaves: the sun seen through one is
+// dimmed, as a gap far narrower than a pixel would only let a glint of it through, and as a speck as
+// bright as the sun the bloom spreads into a grid of dots, see post.comp
+bool g_leaf_gap = false;
+// The sub-voxels of the voxel last hit in them, for its shadows, see fineShadow()
+uvec2 g_fine_mask = uvec2(0);
+const uint FINE_HIT = 0x80000000u;
+// What's packed in Hit::fine with FINE_HIT: the sub-voxel, x + 4y + 16z, in bits 0-5, the face of it
+// hit (axis * 2 + 1 for facing up the axis) in 6-8, the face of the whole voxel it's lit as in 9-11,
+// set in 12 if that's the face of the next voxel out, as when seen down a crack, how many sub-voxels
+// round the hit face shade it in 13-15, how deep it is in the rock in sub-voxels in 16-18, set in 19
+// for leaves, in 20 where it's only split two ways and in 21 for the ground
+const uint FINE_LEAF = 1u << 19;
+const uint FINE_HALVED = 1u << 20;
+// The ground, see groundMask(), whose heights over the corners of the voxel last hit are kept for
+// the slope of it
+const uint FINE_GROUND = 1u << 21;
+// Leaves inside a crown, seen through the gaps between those round them, with no face open to the
+// air to be lit as: in the crown's shade, lit by a little of the sky only, so they cost no light
+// kept for them nor rays traced, as the many of them seen through the gaps would
+const uint FINE_INSIDE = 1u << 22;
+vec4 g_ground = vec4(1);
+
+// Has to match the material ids in src\worldgen.rs: stone, rock, sandstone, limestone, slate, basalt
+bool detailRock(uint m) {
+    return m == 3u || m == 19u || m == 59u || m == 63u || m == 93u || m == 94u;
+}
+
+// Leaves (8, 13-16), pine (23), blossom (29), willow (30), palm leaf (35), lime and crimson (87, 88)
+bool detailLeaf(uint m) {
+    return m == 8u || (m >= 13u && m <= 16u) || m == 23u || m == 29u || m == 30u || m == 35u || m == 87u || m == 88u;
+}
+
+// The ground: grass, dirt, sand, snow, gravel, jungle grass and clay banks (1, 2, 4, 5, 24, 64, 89)
+bool detailGround(uint m) {
+    return m == 1u || m == 2u || m == 4u || m == 5u || m == 24u || m == 64u || m == 89u;
+}
+
+// The way out of a voxel through its face `f`, numbered as in Hit::fine
+ivec3 faceStep(uint f) {
+    ivec3 d = ivec3(0);
+    d[f >> 1] = (f & 1u) != 0 ? 1 : -1;
+    return d;
+}
+
+// Whether the voxel at `c` of the main world is solid, `cell` being the brick grid cell of
+// `brick`, which it's most likely in, so that's looked up again only when it isn't
+bool solidNear(ivec3 c, ivec3 brick, uint cell) {
+    if ((c >> 3) != brick)
+    return isSolid(MAIN, c);
+    if ((cell & EMPTY_BRICK) != 0u)
+    return false;
+    if ((cell & SOLID_BRICK) != 0u)
+    return true;
+    return brickVoxel(MAIN, cell, uvec3(c & 7));
+}
+
+// For each face of the voxel at `c` of the main world, in the brick whose cell is `cell`, two bits:
+// 0 if it's open to the air, 1 if the voxel beyond it is but this one isn't (only looked for if
+// `deep`), 2 if neither
+uint detailOpen(ivec3 c, uint cell, bool deep) {
+    uint open = 0;
+    ivec3 brick = c >> 3;
+    for (uint f = 0; f < 6; f++) {
+        ivec3 d = faceStep(f);
+        uint k = !solidNear(c + d, brick, cell) ? 0u : (deep && !solidNear(c + 2 * d, brick, cell) ? 1u : 2u);
+        open |= k << (2 * f);
+    }
+    return open;
+}
+
+// The eight voxels of the main world along x from a multiple of 8 in the row holding `r`, a bit each,
+// as they're kept in a brick: a row's a byte of one of its words
+uint brickRow(ivec3 r) {
+    if (any(lessThan(r, ivec3(0))) || any(greaterThanEqual(r, ivec3(pc.world_size.xyz))))
+    return 0u;
+    uint cell = brickCell(MAIN, r >> 3);
+    if ((cell & EMPTY_BRICK) != 0u)
+    return 0u;
+    if ((cell & SOLID_BRICK) != 0u)
+    return 0xFFu;
+    return bricks[((cell & BRICK_INDEX) - 1u) * BRICK_WORDS + uint((r.y & 7) >> 2) + 2u * uint(r.z & 7)] >> (8u * uint(r.y & 3)) & 0xFFu;
+}
+
+// Which of the 3x3x3 voxels of the main world round `c`, in the brick whose cell is `cell`, are
+// solid, a bit each at (x + 1) + 3 (y + 1) + 9 (z + 1): read a row of eight voxels at a time, nine
+// rows (and a voxel beside each at the brick's edge) where looking at each voxel would be 26 reads
+uint around(ivec3 c, uint cell) {
+    ivec3 brick = c >> 3;
+    uint base = ((cell & BRICK_INDEX) - 1u) * BRICK_WORDS;
+    int x = c.x & 7;
+    uint bits = 0u;
+    for (int k = 0; k < 9; k++) {
+        ivec3 r = c + ivec3(0, k % 3 - 1, k / 3 - 1);
+        uint row;
+        if ((r >> 3) == brick)
+        row = (cell & EMPTY_BRICK) != 0u ? 0u : ((cell & SOLID_BRICK) != 0u ? 0xFFu
+            : bricks[base + uint((r.y & 7) >> 2) + 2u * uint(r.z & 7)] >> (8u * uint(r.y & 3)) & 0xFFu);
+        else
+        row = brickRow(r);
+        uint three;
+        if (x == 0)
+        three = (row << 1 & 6u) | (brickRow(r - ivec3(1, 0, 0)) >> 7);
+        else if (x == 7)
+        three = (row >> 6) | (brickRow(r + ivec3(1, 0, 0)) & 1u) << 2;
+        else
+        three = row >> (x - 1) & 7u;
+        bits |= three << (3 * k);
+    }
+    return bits;
+}
+
+// The sub-voxels of the column at `i` along a face across `axis` and `j` along its other side,
+// those of `layers` (a bit each, from the bottom up the axis), as a mask has them, bit x + 4y + 16z
+uvec2 columnBits(uint axis, uint i, uint j, uint layers) {
+    if (axis == 0u) {
+        uint bits = layers << (4u * i + 16u * (j & 1u));
+        return j < 2u ? uvec2(bits, 0u) : uvec2(0u, bits);
+    }
+    if (axis == 1u) {
+        uint bits = ((layers & 1u) | (layers & 2u) << 3 | (layers & 4u) << 6 | (layers & 8u) << 9) << (j + 16u * (i & 1u));
+        return i < 2u ? uvec2(bits, 0u) : uvec2(0u, bits);
+    }
+    uint column = 1u << (i + 4u * j);
+    return uvec2(column * ((layers & 1u) | (layers & 2u) << 15), column * ((layers >> 2) & 1u | (layers & 8u) << 13));
+}
+
+// Value noise over a face, its lattice on the corners of cells `1 << k` voxels across: the values
+// at the four corners of the cell holding voxel `c` (along the face's two axes)
+vec4 faceNoise(uvec2 c, uint k, uint salt) {
+    uvec2 x = (c >> k) * 73856093u;
+    uvec2 y = ((c >> k).y + uvec2(0, 1)) * 19349663u ^ salt;
+    return vec4(float(hash(x.x ^ y.x) & 0xFFFFu), float(hash((x.x + 73856093u) ^ y.x) & 0xFFFFu),
+        float(hash(x.x ^ y.y) & 0xFFFFu), float(hash((x.x + 73856093u) ^ y.y) & 0xFFFFu)) / 65535.0;
+}
+
+// How far across the noise's cell of faceNoise(), eased, the middles of the four sub-voxels of voxel
+// `c` are along one side of a face: the noise at a sub-voxel's then a mix of the corners' by these
+// along one side, then the other, worked out once a side for all sixteen columns of a face
+vec4 noiseFractions(uint c, uint k) {
+    vec4 f = (vec4(float(c & ((1u << k) - 1u)) * 4.0) + vec4(0.5, 1.5, 2.5, 3.5)) / float(4u << k);
+    return f * f * (3.0 - 2.0 * f);
+}
+
+// The sub-voxels of a voxel of rock at `g` in the whole landscape, with its faces open as
+// detailOpen() says: carved in from each open face, or from the face of the voxel beyond it, by as
+// many sub-voxels as the face's noise says there, so neighbors carry on into each other. Lumps
+// from two finer noises, ledges along the steep faces where layers of the rock stand in or out, and
+// cracks where a coarser noise crosses its middle, cut in up to two voxels deep. Tops are only
+// carved a little.
+// `halved`, for a voxel only split two ways each way, works out a column in four, the middle of each
+// eighth's face, and carves whole eighths: as halveMask() would leave the 4x4x4 of it, but for the
+// cracks, a sub-voxel wide, which hardly ever take a whole eighth there, so are left out
+uvec2 rockMask(uvec3 g, uint open, bool halved) {
+    uvec2 mask = uvec2(0xFFFFFFFFu);
+    uint first = halved ? 1u : 0u;
+    uint step = halved ? 2u : 1u;
+    for (uint f = 0; f < 6; f++) {
+        uint k = (open >> (2 * f)) & 3u;
+        if (k > 1u)
+        continue;
+        uint a = f >> 1;
+        // From the voxel beyond only cracks reach the top or bottom of this one
+        if (halved && k == 1u && a == 2u)
+        continue;
+        bool up = (f & 1u) != 0;
+        uint ua = (a + 1) % 3;
+        uint va = (a + 2) % 3;
+        // The same noise for every face facing the same way, wherever it is along it, so a face
+        // stepped back a voxel carries on from its neighbors without a seam
+        uint salt = hash(f + 0x5eedu);
+        uvec2 c = uvec2(g[ua], g[va]);
+        // Each noise across the voxel's 4x4 columns: along the face's first side at the edges of the
+        // noise's cell nearer and further along the second, then between those
+        vec4 n64 = faceNoise(c, 4u, salt + 2u);
+        vec4 fu64 = noiseFractions(c.x, 4u);
+        vec4 fv64 = noiseFractions(c.y, 4u);
+        vec4 near64 = mix(vec4(n64.x), vec4(n64.y), fu64);
+        vec4 far64 = mix(vec4(n64.z), vec4(n64.w), fu64);
+        // A face of the voxel beyond, carved into this one, reaches it only where a crack does, or
+        // a ledge on a side, so its tops and bottoms need only the cracks
+        bool lumps = k == 0u || a != 2u;
+        vec4 near32 = vec4(0), far32 = vec4(0), near16 = vec4(0), far16 = vec4(0), fv32 = vec4(0), fv16 = vec4(0);
+        if (lumps) {
+            vec4 n32 = faceNoise(c, 3u, salt + 1u);
+            vec4 n16 = faceNoise(c, 2u, salt);
+            vec4 fu32 = noiseFractions(c.x, 3u);
+            vec4 fu16 = noiseFractions(c.x, 2u);
+            fv32 = noiseFractions(c.y, 3u);
+            fv16 = noiseFractions(c.y, 2u);
+            near32 = mix(vec4(n32.x), vec4(n32.y), fu32);
+            far32 = mix(vec4(n32.z), vec4(n32.w), fu32);
+            near16 = mix(vec4(n16.x), vec4(n16.y), fu16);
+            far16 = mix(vec4(n16.z), vec4(n16.w), fu16);
+        }
+        uint ledges = (g.x >> 5) * 73856093u ^ (g.y >> 5) * 19349663u;
+        for (uint j = first; j < 4; j += step) {
+            for (uint i = first; i < 4; i += step) {
+                float crack = mix(near64[i], far64[i], fv64[j]);
+                float depth = 0.0;
+                if (lumps) {
+                    float lump = 0.6 * mix(near32[i], far32[i], fv32[j]) + 0.4 * mix(near16[i], far16[i], fv16[j]);
+                    if (a == 2u) {
+                        depth = up ? 0.2 + 1.8 * lump : 0.5 + 3.0 * lump;
+                    } else {
+                        // Layers of the rock about ten sub-voxels high, the same all round it, their
+                        // edges wandering a little, each standing out or in by a step or two
+                        float z = a == 0u ? float(c.y * 4u + j) : float(c.x * 4u + i);
+                        uint layer = uint((z + 10.0 * crack) / 12.0);
+                        depth = 0.3 + 3.4 * lump * lump + float(((layer * 0x9e3779b9u ^ ledges) * 0x85ebca6bu >> 16) % 3u) * 1.3;
+                    }
+                }
+                if (!halved && abs(crack - 0.5) < 0.018)
+                depth = 7.5;
+                uint cut = uint(clamp(int(depth) - int(k) * 4, 0, 4));
+                // An eighth goes only if both its layers do
+                if (halved)
+                cut &= ~1u;
+                // The first `cut` layers in from the face
+                uint layers = up ? (0xF0u >> cut) & 0xFu : (1u << cut) - 1u;
+                uvec2 bits = columnBits(a, i, j, layers);
+                if (halved)
+                bits |= columnBits(a, i - 1u, j, layers) | columnBits(a, i, j - 1u, layers) | columnBits(a, i - 1u, j - 1u, layers);
+                mask &= ~bits;
+            }
+        }
+    }
+    return mask;
+}
+
+// The outlines of leaves across a cube of 2x2x2 voxels, 8x8 sub-voxels, a bit for each, x + 8y:
+// an oval with a point turned eight ways round, big and smaller
+const uvec2 LEAF_SHAPES[16] = uvec2[16](
+    uvec2(0xFF7F1C00u, 0x001C7FFFu), uvec2(0x7F3F1E00u, 0x0018FEFFu), uvec2(0x7F3F1F0Eu, 0x00787C7Eu), uvec2(0x7E3E3E1Cu, 0x30383C7Eu),
+    uvec2(0x7E7E3C3Cu, 0x183C3C7Eu), uvec2(0x7E7C7C38u, 0x0C1C3C7Eu), uvec2(0xFEFCF870u, 0x001E3E7Eu), uvec2(0xFEFC7800u, 0x00187FFFu),
+    uvec2(0x7E1C0000u, 0x00001C7Eu), uvec2(0x3E1E0000u, 0x00007C7Eu), uvec2(0x3E1E0C00u, 0x0000383Cu), uvec2(0x3C3C1C00u, 0x0030383Cu),
+    uvec2(0x3C3C1800u, 0x0018183Cu), uvec2(0x3C3C3800u, 0x000C1C3Cu), uvec2(0x7C783000u, 0x00001C3Cu), uvec2(0x7C780000u, 0x00003E7Eu)
+);
+
+// The sub-voxels of a voxel of leaves at `g` in the whole landscape. Leaves are as big as
+// worldgen's, two voxels, so each cube of 2x2x2 voxels holds two or three leaves a sub-voxel thick,
+// ovals with a point, most lying flat, others standing, bent along their length; each voxel has the
+// part of them inside it, and the rest of it is empty.
+uvec2 leafMask(uvec3 g) {
+    uvec2 mask = uvec2(0);
+    uint h = hash(g >> 1u);
+    uvec3 corner = (g & 1u) * 4u;
+    uint flat_axis = 2u;
+    for (uint p = 0; p < 3; p++) {
+        if (p == 2u && (h >> 28) % 2u != 0u)
+        break;
+        uint hp = hash(h + p * 7919u);
+        // Most lie flat, so seen from under or over a crown they're whole leaves, not edges
+        uint a = (hp & 3u) != 3u ? 2u : (hp >> 2) & 1u;
+        if (p == 1u && a == flat_axis)
+        a = (flat_axis + 1u + ((hp >> 30) & 1u)) % 3u;
+        flat_axis = a;
+        uint ua = (a + 1) % 3;
+        uint va = (a + 2) % 3;
+        // Its outline across the cell, turned one of eight ways, the first leaf the bigger
+        uvec2 shape = LEAF_SHAPES[((hp >> 8) & 7u) + (p == 0u ? 0u : 8u)];
+        // Which layer of the cell it's in, tilted along it by up to a sub-voxel either way
+        float level = 0.5 + float((hp >> 16) & 7u) * 0.95;
+        float tilt = (float((hp >> 20) & 7u) - 3.5) * 0.09;
+        if (level + 1.5 < float(corner[a]) || level - 1.5 > float(corner[a]) + 4.0)
+        continue;
+        for (uint j = 0; j < 4; j++) {
+            // Off the middle of the cell by up to two sub-voxels either way, so the gaps between
+            // leaves don't line up in a grid the sun shows through
+            int sv = int((hp >> 24) & 3u) - 2 + int(p);
+            int su = int((hp >> 26) & 3u) - 2 + int(p);
+            int sr = int(corner[va] + j) - sv;
+            if (sr < 0 || sr > 7)
+            continue;
+            // Half of them the other way round, so they point every way
+            uint r = (hp & 0x10000000u) != 0u ? 7u - uint(sr) : uint(sr);
+            uint line = (r < 4u ? shape.x >> (r * 8u) : shape.y >> ((r - 4u) * 8u)) & 0xFFu;
+            line = su >= 0 ? line << uint(su) : line >> uint(-su);
+            uint row = corner[va] + j;
+            uint bits = (line >> corner[ua]) & 0xFu;
+            int l = int(floor(level + tilt * (float(row) - 3.5))) - int(corner[a]);
+            if (bits == 0u || l < 0 || l > 3)
+            continue;
+            for (uint i = 0; i < 4; i++) {
+                if ((bits >> i & 1u) == 0u)
+                continue;
+                uvec3 sc;
+                sc[a] = uint(l);
+                sc[ua] = i;
+                sc[va] = j;
+                uint b = sc.x + 4u * sc.y + 16u * sc.z;
+                mask[b >> 5] |= 1u << (b & 31u);
+            }
+        }
+    }
+    return mask;
+}
+
+// The sub-voxels of a voxel of ground at `c` of the main world, in the brick whose cell is `cell`:
+// those under the ground smoothed over the voxels round it, so steps of a voxel become slopes and
+// edges round off. How high the ground is over each corner of the voxel, from its bottom, in voxels,
+// is the average of how high it is over the four columns round that corner, less half a voxel so
+// the smoothed ground can reach down to the step below without anything added over it: half a
+// voxel under where one walks at most, on flat ground exactly that. `corners` are those heights,
+// for the ground's slope, and `open` which faces are open to the air, as detailOpen() has them.
+// Only the top of the ground is smoothed: false, with nothing worked out, for a voxel with more
+// over it.
+bool groundMask(ivec3 c, uint cell, out uvec2 mask, out vec4 corners, out uint open) {
+    mask = uvec2(0xFFFFFFFFu);
+    corners = vec4(1);
+    open = 0xAAAu;
+    uint round_about = around(c, cell);
+    // Which of the nine columns round about, k = (x + 1) + 3 (y + 1), have ground level with this
+    // voxel, which have more over it, and which have none under that
+    uint level = (round_about >> 9) & 0x1FFu;
+    uint over = (round_about >> 18) & 0x1FFu;
+    uint under = round_about & 0x1FFu;
+    if ((over & 0x10u) != 0u)
+    return false;
+    // How high the ground is over each column round about, from the voxel's bottom: 1 level with
+    // it, 2 or more over it, 0 a voxel lower. Where it drops further it's a cliff, or a wall, whose
+    // edge is kept as it is, so it's taken to be level with it. Counted over the four columns round
+    // each corner of the voxel: one more for each a step up, one less for each a step down.
+    uint higher = level & over;
+    uint lower = ~level & under & 0x1FFu;
+    open = ((level >> 3) & 1u) * 2u | ((level >> 5) & 1u) * 8u | ((level >> 1) & 1u) * 32u | ((level >> 7) & 1u) * 128u
+        | (under >> 4 & 1u) * 512u;
+    // Flat all round, the most of it: the lower half of the voxel solid
+    if ((higher | lower) == 0u) {
+        corners = vec4(0.5);
+        mask = uvec2(0xFFFFFFFFu, 0u);
+        return true;
+    }
+    const uvec4 ROUND = uvec4(0x1Bu, 0x36u, 0xD8u, 0x1B0u);
+    corners = (4.0 + vec4(bitCount(uvec4(higher) & ROUND)) - vec4(bitCount(uvec4(lower) & ROUND))) * 0.25 - 0.5;
+    mask = uvec2(0);
+    for (uint j = 0; j < 4; j++) {
+        for (uint i = 0; i < 4; i++) {
+            vec2 f = (vec2(i, j) + 0.5) * 0.25;
+            float s = mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y);
+            // Each sub-voxel whose middle is under it
+            uint layers = uint(clamp(ceil(s * 4.0 - 0.5), 0.0, 4.0));
+            mask |= columnBits(2u, i, j, (1u << layers) - 1u);
+        }
+    }
+    return true;
+}
+
+// Only split two ways each way: each eighth of the voxel solid if any of its sub-voxels are
+uvec2 halveMask(uvec2 m) {
+    uvec2 r = uvec2(0);
+    for (uint z = 0; z < 2; z++) {
+        for (uint o = 0; o < 4; o++) {
+            uint eighth = 0x00330033u << (2u * (o & 1u) + 8u * (o >> 1));
+            if ((m[z] & eighth) != 0u)
+            r[z] |= eighth;
+        }
+    }
+    return r;
+}
+
+bool maskHas(uvec2 m, ivec3 c) {
+    if (any(lessThan(c, ivec3(0))) || any(greaterThan(c, ivec3(3))))
+    return false;
+    uint b = uint(c.x + 4 * c.y + 16 * c.z);
+    return (m[b >> 5] >> (b & 31u) & 1u) != 0u;
+}
+
+// Steps a ray through the sub-voxels of the voxel at `voxel`, from where it came into it, `enter`
+// along it, through a face across `axis`, one sub-voxel at a time with no branching on which way:
+// each step goes across whichever boundary is nearest. Where it first meets one of `mask`, `t` and
+// `sub` say where, and `sub_axis` across which axis it came into it.
+bool fineSteps(uvec2 mask, vec3 voxel, vec3 origin, vec3 dir, vec3 inv_dir, vec3 sgn_dir, float enter, uint axis, out float t, out ivec3 sub, out uint sub_axis) {
+    vec3 local = clamp((origin + dir * enter - voxel) * 4.0, vec3(0.0), vec3(3.999));
+    sub = ivec3(floor(local));
+    vec3 side = (voxel + (vec3(sub) + 0.5 * (1.0 + sgn_dir)) * 0.25 - origin) * inv_dir;
+    vec3 delta = 0.25 * inv_dir * sgn_dir;
+    ivec3 dstep = ivec3(sgn_dir);
+    vec3 across = vec3(0);
+    across[axis] = 1;
+    t = enter;
+    for (int i = 0; i < 10; i++) {
+        uint b = uint(sub.x + 4 * sub.y + 16 * sub.z);
+        if ((mask[b >> 5] >> (b & 31u) & 1u) != 0u) {
+            sub_axis = across.x > 0.5 ? 0u : (across.y > 0.5 ? 1u : 2u);
+            return true;
+        }
+        across = step(side, min(side.yzx, side.zxy));
+        t = min(side.x, min(side.y, side.z));
+        side += across * delta;
+        sub += ivec3(across) * dstep;
+        if (any(lessThan(sub, ivec3(0))) || any(greaterThan(sub, ivec3(3))))
+        break;
+    }
+    sub_axis = 0;
+    return false;
+}
+
+// Whether the voxel at `coord` of the main world, solid, its leaves blown `shift` from where they
+// grow, is drawn in sub-voxels for a ray that came into it `enter` along it through a face across
+// `axis`, and if so, whether the ray meets one: 1 for a hit on the whole voxel, as without fine
+// detail, 0 if the ray goes on through it, 2 for a hit on a sub-voxel, `t` along the ray, with
+// `fine` as in Hit::fine and `face` the face of the voxel it's lit as.
+uint detailHit(uint cell, uvec3 coord, ivec3 shift, vec3 origin, vec3 dir, vec3 inv_dir, vec3 sgn_dir, float enter, uint axis, out float t, out uint fine, out uint face) {
+    t = enter;
+    fine = 0;
+    face = 0;
+    float vpm = float(max(pc.world_size.w, 1u));
+    vec3 off = vec3(coord) + 0.5 - view.pixelToRay[3].xyz;
+    float reach = view.detail.y * vpm;
+    float d2 = dot(off, off);
+    if (d2 > reach * reach * 1.2)
+    return 1u;
+    uvec3 grow = uvec3(ivec3(coord) - shift);
+    uint material = (cell & SOLID_BRICK) != 0u ? cell & 0xFFu : (shift == ivec3(0) ? brickMaterial(MAIN, cell, coord % 8u) : materialAt(MAIN, grow));
+    bool leaf = detailLeaf(material);
+    if (g_leaf_light && !leaf)
+    return 1u;
+    // view.detail.z & 2 leaves the ground whole, for measuring what it costs
+    bool ground = !leaf && detailGround(material) && (uint(view.detail.z) & 2u) == 0u;
+    if (!leaf && !ground && !detailRock(material))
+    return 1u;
+    uvec3 g = landscapeCoord(MAIN, grow);
+    // Each voxel goes over at its own distance, so there's no line where it does
+    float d = sqrt(d2) * (1.0 + 0.16 * (float(hash(g) & 255u) / 255.0 - 0.5));
+    if (d > reach || g_detail_left <= 0)
+    return 1u;
+    g_detail_left--;
+    uvec2 mask;
+    uint open = 0u;
+    vec4 corners = vec4(1);
+    bool halved = d > view.detail.x * vpm;
+    // Ground under smoothed ground, seen down through that, lit as the top of the voxel over it
+    bool under = false;
+    if (ground) {
+        if (!groundMask(ivec3(coord), cell, mask, corners, open)) {
+            ivec3 from = ivec3(coord);
+            from[axis] -= int(sgn_dir[axis]);
+            const ivec3 up = ivec3(0, 0, 1);
+            if (!solidNear(from, ivec3(coord) >> 3, cell) || solidNear(ivec3(coord) + 2 * up, ivec3(coord) >> 3, cell))
+            return 1u;
+            under = true;
+        }
+    } else if (leaf) {
+        mask = leafMask(g);
+    } else {
+        // Rock needs to know which of its faces are open before it's carved, leaves only once hit
+        open = detailOpen(ivec3(coord), cell, true);
+        // Rock with no open face near it isn't carved at all
+        if (open == 0xAAAu)
+        return 1u;
+        mask = rockMask(g, open, halved);
+    }
+    if (halved)
+    mask = halveMask(mask);
+    ivec3 sub;
+    uint sub_axis;
+    if (!fineSteps(mask, vec3(coord), origin, dir, inv_dir, sgn_dir, enter, axis, t, sub, sub_axis)) {
+        g_leaf_gap = g_leaf_gap || leaf;
+        return 0u;
+    }
+    if (leaf)
+    open = detailOpen(ivec3(coord), cell, false);
+    // The face of the sub-voxel hit, facing back along the ray
+    uint fine_face = sub_axis * 2u + (sgn_dir[sub_axis] < 0.0 ? 1u : 0u);
+    ivec3 n = faceStep(fine_face);
+    // Lit as the open face of the voxel, or of the one beyond it, that faces most nearly the same
+    // way, or failing any, the face the ray came in by
+    float best = -2.0;
+    uint deeper = 0u;
+    face = axis * 2u + (sgn_dir[axis] < 0.0 ? 1u : 0u);
+    bool inside = open == 0xAAAu;
+    for (uint f = 0; f < 6; f++) {
+        uint k = (open >> (2 * f)) & 3u;
+        if (k > 1u)
+        continue;
+        float s = dot(vec3(faceStep(f)), vec3(n)) - 0.25 * float(k);
+        if (s > best) {
+            best = s;
+            face = f;
+            deeper = k;
+        }
+    }
+    // The ground's lit as its top wherever that's open, so the steps it's smoothed over are lit
+    // as one slope with it
+    if (ground && ((open >> 10) & 3u) == 0u)
+    face = 5u;
+    if (under) {
+        face = 5u;
+        deeper = 1u;
+    }
+    // How many of the sub-voxels round the air in front of the hit face shade it
+    ivec3 front = sub + n;
+    ivec3 du = ivec3(0);
+    du[(sub_axis + 1u) % 3u] = 1;
+    ivec3 dv = ivec3(0);
+    dv[(sub_axis + 2u) % 3u] = 1;
+    uint shade = uint(maskHas(mask, front + du)) + uint(maskHas(mask, front - du)) + uint(maskHas(mask, front + dv)) + uint(maskHas(mask, front - dv));
+    uint fa = face >> 1;
+    uint depth = leaf || ground ? 0u : deeper * 4u + uint((face & 1u) != 0u ? 3 - sub[fa] : sub[fa]);
+    fine = FINE_HIT | uint(sub.x + 4 * sub.y + 16 * sub.z) | fine_face << 6 | face << 9 | deeper << 12 | shade << 13
+        | min(depth, 7u) << 16 | (leaf ? FINE_LEAF : 0u) | (halved ? FINE_HALVED : 0u) | (ground ? FINE_GROUND : 0u)
+        | (leaf && inside ? FINE_INSIDE : 0u);
+    g_fine_mask = mask;
+    g_ground = corners;
+    return 2u;
+}
+
+// Fine detail for a ray from `origin` along `dir` that's just met a voxel of the main world, `hit`,
+// as detailHit() has it: 0 if it goes on through, `through` along it being where it leaves the
+// voxel; 1 for the whole voxel, as it is; 2 for a sub-voxel, `hit` then saying which and where
+uint detailAt(inout Hit hit, vec3 origin, vec3 dir, out float through) {
+    vec3 inv_dir = clamp(1.0 / dir, vec3(-FLT_MAX), vec3(FLT_MAX));
+    vec3 sgn_dir = sign(inv_dir);
+    through = hit.t;
+    float t;
+    uint fine, fine_face;
+    uint kind = detailHit(brickCell(MAIN, ivec3(hit.coord) >> 3), hit.coord, hit.shift, origin, dir, inv_dir, sgn_dir, hit.t, hit.axis, t, fine, fine_face);
+    if (kind == 0u) {
+        vec3 out_t = (vec3(hit.coord) + 0.5 * (1.0 + sgn_dir) - origin) * inv_dir;
+        through = min(out_t.x, min(out_t.y, out_t.z));
+    } else if (kind == 2u) {
+        // A sub-voxel, lit as a face of the whole voxel
+        hit.fine = fine;
+        hit.t = t;
+        hit.axis = fine_face >> 1;
+        hit.normal = vec3(faceStep(fine_face));
+        hit.local_normal = hit.normal;
+    }
+    return kind;
+}
+
+// Whether the sun's kept off sub-voxel `sub` of fine detail in the voxel at `coord` of the main
+// world, through its face `fine_face`, by the sub-voxels of it and of the voxels next to it: the
+// overhangs of ledges and the sides of cracks. Two voxels' worth of sub-voxels towards the sun at
+// most; the whole voxels' shadows past that are already in the light kept for its face.
+float fineShadow(ivec3 coord, ivec3 sub, uint fine_face, vec3 towards, bool halved, uvec2 own) {
+    // In sub-voxels from the voxel's corner, from just out of the hit face
+    vec3 p = vec3(sub) + 0.5 + vec3(faceStep(fine_face)) * 0.501;
+    vec3 inv = clamp(1.0 / towards, vec3(-FLT_MAX), vec3(FLT_MAX));
+    vec3 sgn = sign(inv);
+    ivec3 c = ivec3(floor(p));
+    vec3 side = (vec3(c) + 0.5 * (1.0 + sgn) - p) * inv;
+    vec3 delta = inv * sgn;
+    ivec3 dstep = ivec3(sgn);
+    // Starting in the voxel hit, whose sub-voxels are already worked out
+    ivec3 at = ivec3(0);
+    uvec2 mask = own;
+    for (int i = 0; i < 8; i++) {
+        ivec3 voxel = c >> 2;
+        if (voxel != at) {
+            at = voxel;
+            ivec3 v = coord + voxel;
+            mask = uvec2(0);
+            if (all(greaterThanEqual(v, ivec3(0))) && all(lessThan(v, ivec3(pc.world_size.xyz)))) {
+                uint cell = brickCell(MAIN, v >> 3);
+                if ((cell & EMPTY_BRICK) == 0u && ((cell & SOLID_BRICK) != 0u || brickVoxel(MAIN, cell, uvec3(v & 7)))) {
+                    uint material = (cell & SOLID_BRICK) != 0u ? cell & 0xFFu : brickMaterial(MAIN, cell, uvec3(v & 7));
+                    uvec3 g = landscapeCoord(MAIN, uvec3(v));
+                    mask = detailRock(material) ? rockMask(g, detailOpen(v, cell, true), halved) : (detailLeaf(material) ? leafMask(g) : uvec2(0xFFFFFFFFu));
+                    if (halved)
+                    mask = halveMask(mask);
+                }
+            }
+        }
+        if (maskHas(mask, c - voxel * 4))
+        return 0.0;
+        vec3 across = step(side, min(side.yzx, side.zxy));
+        side += across * delta;
+        c += ivec3(across) * dstep;
+    }
+    return 1.0;
+}
+
 // Traces a ray through one level, in that level's voxels.
 // With through_water, rays pass through water as if it were air.
 // Rays give up after max_distance, and ignore anything solid closer than ignore_until.
 bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_distance, float ignore_until, out Hit hit, inout uint steps) {
     hit.level = level;
     hit.instance = 0;
+    hit.fine = 0;
     vec3 size = vec3(levelSize(level));
     vec3 inv_dir = 1. / dir;
     vec3 sgn_dir = sign(inv_dir);
@@ -900,6 +1567,8 @@ bool traverse(uint level, vec3 origin, vec3 dir, bool through_water, float max_d
                     } else {
                         occupied = solid_brick || voxelHit(level, cell, brick, coord, through_water, shift);
                     }
+                    // Near the camera it may be split into sub-voxels the ray can pass between, which
+                    // traceWorld() looks at, out of this loop, see detailAt()
                     if (occupied && enter >= ignore_until) {
                         found = true;
                         break;
@@ -1273,6 +1942,7 @@ bool traceAnimals(vec3 origin, vec3 dir, float max_t, inout Hit hit) {
                 hit.normal = fromAnimal(a, local_normal);
                 hit.t = t;
                 hit.shift = ivec3(0);
+                hit.fine = 0;
                 max_t = t;
                 found = true;
                 break;
@@ -1305,6 +1975,19 @@ bool traceWorld(vec3 origin, vec3 dir, bool through_water, float max_distance, o
         vec3 from = level == NEAR ? toNear(origin) : origin + dir * start;
         float reach = level == NEAR ? max_distance * s : max_distance - start;
         if (traverse(level, from, dir, through_water, reach, ignore_until, hit, steps)) {
+            // Fine detail is looked at here rather than in traverse()'s loops, so they keep only
+            // what they need in hand for every ray, the many to the sun and for bounce light too.
+            // A ray that goes through between the sub-voxels carries on from the middle of the
+            // voxel, leaving that out.
+            float through;
+            if (FINE && g_detail && level == MAIN && detailAt(hit, from, dir, through) == 0u) {
+                float middle = 0.5 * (hit.t + through);
+                ignore_until = 0.5 * (through - middle);
+                start += middle;
+                if (start > max_distance)
+                return false;
+                continue;
+            }
             hit.t = level == NEAR ? hit.t / s : hit.t + start;
             return true;
         }
@@ -1339,6 +2022,22 @@ vec3 voxelPoint(Hit hit, vec3 local) {
 // src\daynight.rs.
 float daylight() {
     return smoothstep(-0.1, 0.25, view.sun.z);
+}
+
+// How golden the hour is: 1 from just as the sun's up till it's about ten degrees high, gone by
+// about thirty, 0 through the middle of the day and the night. Has to match golden() in
+// src\daynight.rs.
+float goldenHour() {
+    float z = view.sun.z;
+    return smoothstep(-0.03, 0.06, z) * (1 - smoothstep(0.15, 0.55, z));
+}
+
+// The bright haze round the sun: what the air scatters only a little off the sunlight's way, a
+// much narrower lobe than hazePhase(), on top of it, more of it in the golden hours. Has to match
+// shafts.comp.
+float haloPhase(float cos_angle, float golden) {
+    const float g = 0.82;
+    return (1 - g * g) / pow(1 + g * g - 2 * g * cos_angle, 1.5) * (0.04 + 0.15 * golden);
 }
 
 // The light the world's lit by, towards pc.sun_direction: the sun's, golden low in the sky and
@@ -1379,6 +2078,30 @@ vec3 skyColor(vec3 dir) {
     return sky * day + night * (1 - day);
 }
 
+// The sky as it's seen, straight on or mirrored, rather than as it lights things, which stays
+// skyColor(): by day a richer blue, and in the golden hours a golden glow low round where the sun
+// is, the rest of the horizon a clear blue rather than the lilac its warm and blue make mixed. Not
+// in the realms, whose skies are their own.
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 skySeen(vec3 dir) {
+    vec3 sky = skyColor(dir);
+    float ours = 1 - max(view.realmSky[0].a, view.realmSky[1].a);
+    float golden = goldenHour() * ours;
+    float l = luminance(sky);
+    if (golden > 0) {
+        vec2 across = dir.xy / max(length(dir.xy), 1e-4);
+        vec2 sun_across = view.sun.xy / max(length(view.sun.xy), 1e-4);
+        float toward = 0.5 + 0.5 * dot(across, sun_across);
+        float low = 1 - smoothstep(0.0, 0.4, dir.z);
+        vec3 tint = mix(vec3(0.34, 0.56, 1.0), vec3(1.0, 0.68, 0.36), pow(toward, 4) * low);
+        sky = mix(sky, tint * (l / luminance(tint)), golden * 0.85);
+    }
+    return max(mix(vec3(l), sky, 1 + 0.18 * daylight() * ours), 0);
+}
+
 // What the realms make of the night sky where it's seen straight on, added to skyColor() there
 // alone, as it lights nothing, so the many other places the sky's looked at don't pay for it: the
 // dreaming realm's night violet, deep red over its bleeding half, and over the frozen realm
@@ -1412,7 +2135,9 @@ vec3 realmNight(vec3 dir) {
 // anything
 vec3 sunDisc(vec3 dir) {
     float d = max(dot(dir, view.sun.xyz), 0);
-    vec3 color = view.sunLight.rgb * (pow(d, 2000.0) * 50.0 + pow(d, 12.0) * 0.15);
+    // The disc, a bright haze round it, most with the sun low, and a wide soft glow
+    float aureole = (pow(d, 300.0) * 1.0 + pow(d, 40.0) * 0.3) * (0.3 + 0.7 * goldenHour());
+    vec3 color = view.sunLight.rgb * (pow(d, 2000.0) * 50.0 + aureole + pow(d, 12.0) * 0.15);
     if (view.moon.w > 0.001) {
         // A pale disc far off, darker where its seas are, lit as much as its phase says, the rest
         // of it just showing, with a soft glow round it as bright as it is
@@ -1512,12 +2237,40 @@ bool sunBehind(Hit hit) {
     return dot(hit.normal, sun) < 0 && sun.z >= -0.02;
 }
 
-// How much sunlight reaches a leaf's other side, starting just past it, `towards` being the way
-// to the sun
-float leafThrough(Hit hit, vec3 towards) {
-    if ((pc.flags & FLAG_SHADOWS) == 0)
-    return 1;
-    return sunReaches(voxelPoint(hit, 0.5 + towards * 0.9), towards) ? 1 : 0;
+// How much of the light going `d` from `from`, in voxels of the main world, gets through the
+// leaves there: it's walked a voxel at a time through them, each voxel of leaves letting through
+// as much as LEAF_DENSITY says, anything else stopping it all, till it's out in the air (LEAF_GAP
+// meters of it), as far as LEAF_REACH or till next to nothing's left. `end` is where it got to,
+// to look on from there for anything else in the way. Only the voxels themselves, no skipping
+// through empty bricks: it's for faces of leaves, a few meters at most, and kept with their light.
+float throughLeaves(vec3 from, vec3 d, out vec3 end) {
+    float vpm = float(max(pc.world_size.w, 1u));
+    float keep = exp(-LEAF_DENSITY / vpm);
+    int steps = int(LEAF_REACH * vpm);
+    int gap = int(LEAF_GAP * vpm);
+    float kept = 1;
+    int air = 0;
+    vec3 p = from;
+    for (int i = 0; i < steps && air < gap; i++) {
+        ivec3 c = ivec3(floor(p));
+        if (isSolid(MAIN, c)) {
+            if (!isFoliage(materialAt(MAIN, uvec3(c)))) {
+                kept = 0;
+                break;
+            }
+            kept *= keep;
+            air = 0;
+            if (kept < 0.03) {
+                kept = 0;
+                break;
+            }
+        } else {
+            air++;
+        }
+        p += d;
+    }
+    end = p;
+    return kept;
 }
 
 // A light with a negative color is a glow hanging in the air of a fallen city rather than a flame
@@ -1575,13 +2328,15 @@ const uint NO_LIGHTS = 3;
 // All the light straight on a point of a surface, with every shadow ray it takes traced through
 // the one call to trace() in its loop, so the shader holds one copy of it here rather than one for
 // every kind of light. If `want_sun`, how much of the sun reaches it towards `towards` (0 or 1,
-// the cosine left out), if `want_through`, the same for sunlight getting through a leaf from
-// behind, starting at `through_from`, and the light from the flames, crystals and spells around
-// it (see localLight()), `which` of them, those that stay put and those that move apart.
+// the cosine left out); if `want_through`, for a face of leaves, how much of the sun gets into the
+// crown as far as the leaf, through the leaves between, starting at `through_from` just past the
+// leaf's voxel towards the sun (x), and how much of the sky through those over it (y), see
+// throughLeaves(); and the light from the flames, crystals and spells around it (see
+// localLight()), `which` of them, those that stay put and those that move apart.
 void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool want_through, vec3 through_from, uint which,
-                 out float reaches, out float through, out vec3 still, out vec3 moving) {
+                 out float reaches, out vec2 through, out vec3 still, out vec3 moving) {
     reaches = 0;
-    through = 0;
+    through = vec2(0);
     still = vec3(0);
     moving = vec3(0);
     bool shadows = (pc.flags & FLAG_SHADOWS) != 0;
@@ -1605,10 +2360,21 @@ void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool wa
             if (!want_through)
             continue;
             if (!shadows) {
-                through = 1;
+                through = vec2(1);
                 continue;
             }
-            o = through_from;
+            // The sky's looked for up through the leaves, leaning a different way round each time,
+            // so blended together they give how much of it gets in from all round overhead
+            vec3 end;
+            float a = 6.28318530718 * float(hash(floatBitsToUint(through_from.x) ^ hash(floatBitsToUint(through_from.y) ^ pc.frame)) & 1023u) / 1024.0;
+            vec3 up = normalize(vec3(0.8 * cos(a), 0.8 * sin(a), 1));
+            through.y = throughLeaves(through_from - towards * 0.9 + up * 0.9, up, end);
+            through.x = throughLeaves(through_from, towards, end);
+            // Stopped in the leaves or by wood, or still in the leaves as far as they're followed:
+            // nothing more to look for
+            if (through.x <= 0 || isSolid(MAIN, ivec3(floor(end))))
+            continue;
+            o = end;
         } else {
             Light light = lights[q];
             is_moving = light.color.w > 0.5;
@@ -1646,12 +2412,19 @@ void directLight(vec3 surface, vec3 normal, bool want_sun, vec3 towards, bool wa
         if (shadows) {
             Hit blocker;
             uint steps = 0;
+            // Sunlight comes down between the leaves near the camera, as the camera sees them, onto
+            // what the camera sees
+            // Only with view.detail.z & 16 for now: it costs about 3 ms in a wood at 1080p on Medium on
+            // an RTX 4050 laptop, for little to see, as a crown's underside is in its own shade anyway
+            g_detail = FINE && q < 0 && g_leaf_light && (uint(view.detail.z) & 16u) != 0u;
+            g_detail_left = DETAIL_SUN_VOXELS;
             blocked = trace(o, d, true, reach, blocker, steps);
+            g_detail = false;
         }
         if (q == -2)
         reaches = blocked ? 0 : 1;
         else if (q == -1)
-        through = blocked ? 0 : 1;
+        through.x = blocked ? 0 : through.x;
         else if (!blocked) {
             if (is_moving)
             moving += lit;
@@ -1714,14 +2487,21 @@ vec3 hitAlbedo(Hit hit, uint material) {
     // anything more here costs every ray that hits anything.
     if (material == MAT_CLAY && hit.level != ANIMAL && voxelPoint(hit, vec3(0.5)).z < pc.sun_direction.w + 0.3 * float(max(pc.world_size.w, 1u)))
     albedo *= vec3(0.5, 0.62, 0.4);
-    // Blades of grass dark down among the roots, lighter and yellower up to their tips
+    // Blades of grass a little darker down among the roots, lighter and yellower up to their tips,
+    // one shade to a tuft rather than one to each of its voxels, so they don't speckle. Further
+    // off they take on the colour of the ground they grow from, as light as a blade halfway up, so
+    // far grass is a soft carpet rather than glittering blades, see GRASS_BLEND_FROM.
     if (hit.level != ANIMAL && (material == MAT_GRASS_BLADE || material == MAT_GRASS_TIP)) {
+        float vpm = float(max(pc.world_size.w, 1u));
         vec3 p = voxelPoint(hit, vec3(0.5) - vec3(hit.shift));
         float ground;
         grassAt(ivec2(floor(p.xy)), ground);
-        float h = clamp((p.z - ground) / (BLADE_HEIGHT * float(max(pc.world_size.w, 1u))), 0.0, 1.0);
-        albedo *= mix(0.4, 1.3, sqrt(h));
-        albedo = mix(albedo, albedo * vec3(1.2, 1.12, 0.62), h * h);
+        float h = clamp((p.z - ground) / (BLADE_HEIGHT * vpm), 0.0, 1.0);
+        uvec2 column = landscapeCoord(hit.level, uvec3(ivec3(hit.coord) - hit.shift)).xy;
+        albedo = materialAlbedo(material, uvec3(column, 0u)) * mix(0.62, 1.12, sqrt(h));
+        albedo = mix(albedo, albedo * vec3(1.12, 1.07, 0.72), h * h * 0.85);
+        vec3 under = materialAlbedo(MAT_GRASS, uvec3(column, uint(max(ground - 0.5, 0.0))));
+        albedo = mix(albedo, under * 1.45, 0.85 * smoothstep(GRASS_BLEND_FROM * vpm, GRASS_BLEND_TO * vpm, hit.t));
     }
     return albedo;
 }
@@ -1916,6 +2696,8 @@ uint cacheEntry(Hit hit, bool make) {
                 cache[e + 5] = pc.frame;
                 cache[e + 6] = 0;
                 cache[e + 12] = 0;
+                if (TERRAIN)
+                cache[e + 15] = 0;
                 return e;
             }
             if (was == key)
@@ -1947,6 +2729,219 @@ void unpackShape(uint shape, out vec3 normal, out float ao) {
     ao = float(shape >> 24) / 255.0;
 }
 
+// Natural ground and rock, lit as smooth land rather than voxel by voxel with FLAG_SMOOTH_TERRAIN.
+// Moss too, and not what's built of cut stone, bricks or planks.
+bool naturalTerrain(uint m) {
+    return detailRock(m) || detailGround(m) || m == 20u;
+}
+
+// Rock whose colour runs on smoothly across many voxels, see rockColor(): stone (3), rock (19),
+// sandstone and its darker layers (59, 60), limestone (63), clay in the rock (89), marble (92), slate
+// (93) and basalt (94)
+bool flowingRock(uint m) {
+    return m == 3u || m == 19u || m == 59u || m == 60u || m == 63u || m == 89u || m == 92u || m == 93u || m == 94u;
+}
+
+// Value noise in 3D, 0 to 1, smooth over about a unit
+float rockNoise(vec3 p, uint seed) {
+    vec3 i = floor(p);
+    vec3 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    uvec3 c = uvec3(ivec3(i)) + uvec3(seed, seed * 7u, seed * 13u);
+    float n000 = float(hash(c) & 0xFFFFu);
+    float n100 = float(hash(c + uvec3(1, 0, 0)) & 0xFFFFu);
+    float n010 = float(hash(c + uvec3(0, 1, 0)) & 0xFFFFu);
+    float n110 = float(hash(c + uvec3(1, 1, 0)) & 0xFFFFu);
+    float n001 = float(hash(c + uvec3(0, 0, 1)) & 0xFFFFu);
+    float n101 = float(hash(c + uvec3(1, 0, 1)) & 0xFFFFu);
+    float n011 = float(hash(c + uvec3(0, 1, 1)) & 0xFFFFu);
+    float n111 = float(hash(c + uvec3(1, 1, 1)) & 0xFFFFu);
+    float lower = mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y);
+    float upper = mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y);
+    return mix(lower, upper, f.z) / 65535.0;
+}
+
+// The colour of rock at `p`, in meters of the whole landscape, painted on rather than voxel by
+// voxel, so the grid doesn't show in it: its own colour run together with the warm grey-brown of
+// weathered rock, lighter and darker in blotches a few meters across and smaller ones over them,
+// streaks that wander along its layers, a deeper umber down in its hollows (`open` 0 to 1, as
+// terrainAt() has it) and under its overhangs, and where it faces up near the open land (`under`
+// meters under the top of the ground there), earth gathered in its cracks and a green film of moss
+// where it's damp enough. Deep under the land, as on the floors of the hollows at the bottoms of
+// ravines, no moss nor earth, only paler grit: the moss there had made them nearly black.
+vec3 rockColor(vec3 albedo, uint material, vec3 p, vec3 n, float open, float under) {
+    float big = rockNoise(p / 2.6, 11u);
+    float mid = rockNoise(p / 0.8 + vec3(big * 2.0), 12u);
+    float small = rockNoise(p / 0.25, 13u);
+    // Streaks: a slow noise squashed flat, so it runs along the layers, its bands wandering
+    float streak = rockNoise(vec3(p.xy / 3.0, p.z * 1.6 + big * 2.5), 14u);
+    bool sandy = material == 59u || material == 60u;
+    bool dark = material == 94u;
+    if (!sandy && !dark) {
+        // Run the grey, brown and clay layers into each other: rich browns from umber to a warm
+        // tan, rusty streaks, and here and there a cooler grey
+        vec3 warm = mix(vec3(0.115, 0.072, 0.04), vec3(0.225, 0.165, 0.11), big);
+        warm = mix(warm, vec3(0.2, 0.1, 0.045), smoothstep(0.62, 0.9, streak) * 0.75);
+        warm = mix(warm, vec3(0.19, 0.18, 0.165), smoothstep(0.62, 0.9, mid) * 0.35);
+        albedo = mix(albedo, warm, material == 92u ? 0.78 : 0.88);
+    }
+    float shade = 0.78 + 0.26 * big + 0.16 * mid + 0.06 * small + 0.08 * (streak - 0.5);
+    albedo *= shade;
+    // Down in the hollows and clefts, and under overhangs, darker and browner
+    float hollow = max(1.0 - smoothstep(0.15, 0.75, open), 0.7 * smoothstep(-0.2, -0.75, n.z));
+    albedo *= mix(vec3(1.0), vec3(0.62, 0.5, 0.4), hollow);
+    float up = smoothstep(0.45, 0.85, n.z);
+    float near_top = 1.0 - smoothstep(1.5, 3.5, under);
+    if (!sandy && uint(view.realm.x) != REALM_ICE) {
+        // Earth in the cracks and hollows that face up, where smooth shading says how open it is
+        float earth = up * smoothstep(0.55, 0.2, open) * near_top;
+        albedo = mix(albedo, vec3(0.085, 0.05, 0.028) * (0.85 + 0.3 * mid), earth * 0.8);
+        // Moss on what faces up out in the open, in patches
+        float moss = up * smoothstep(0.35, 0.7, rockNoise(p / 1.7, 15u) + 0.15 * small) * smoothstep(0.3, 0.7, open) * near_top;
+        albedo = mix(albedo, vec3(0.06, 0.095, 0.028) * (0.8 + 0.4 * mid), moss * 0.7);
+    }
+    // Pale grit on the floors deep under the land, about as light as the rock's own colours voxel by
+    // voxel, so the floors of the hollows at the bottoms of ravines are as light as they were
+    albedo = mix(albedo, vec3(0.5, 0.38, 0.22) * (0.85 + 0.3 * mid), up * (1.0 - near_top) * 0.9);
+    return albedo;
+}
+
+// A normal in 16 bits, folded onto an octahedron, a byte each way
+uint packOctahedral(vec3 n) {
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    vec2 o = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    uvec2 q = uvec2(round(clamp(o * 0.5 + 0.5, 0.0, 1.0) * 255.0));
+    return q.x | q.y << 8;
+}
+
+vec3 unpackOctahedral(uint p) {
+    vec2 o = vec2(p & 0xFFu, (p >> 8) & 0xFFu) / 255.0 * 2.0 - 1.0;
+    vec3 n = vec3(o, 1.0 - abs(o.x) - abs(o.y));
+    if (n.z < 0.0)
+    n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(n);
+}
+
+// The way the land faces, and how open it is, at the four corners of a face of the main world, kept
+// in its light cache entry `e`: from the 4x4x4 voxels round each corner, the nearest counting most,
+// so it's smooth over a few voxels and the same for every face that meets at a corner, and the
+// light runs on across them as over smooth land. Hollows and the clefts in rock come out less open,
+// so they're shaded, bulges more. `face` is the face, axis * 2 + 1 for facing up the axis.
+void terrainCorners(uvec3 coord, uint face, uint e) {
+    uint a = face >> 1;
+    uint ua = (a + 1) % 3;
+    uint va = (a + 2) % 3;
+    int plane = int(coord[a]) + int(face & 1u);
+    // The 5x5x4 voxels round the face's corners: across it two either side, two in front of it
+    // and two behind, bit (u + 2) + 5 (v + 2) + 25 (w + 2)
+    uint solid[4] = uint[4](0u, 0u, 0u, 0u);
+    for (int k = 0; k < 100; k++) {
+        ivec3 c;
+        c[ua] = int(coord[ua]) + k % 5 - 2;
+        c[va] = int(coord[va]) + (k / 5) % 5 - 2;
+        c[a] = plane + k / 25 - 2;
+        if (isSolid(MAIN, c))
+        solid[k >> 5] |= 1u << (k & 31);
+    }
+    uint normals[2] = uint[2](0u, 0u);
+    uint open = 0u;
+    for (uint corner = 0; corner < 4u; corner++) {
+        int cu = int(corner & 1u);
+        int cv = int(corner >> 1);
+        vec3 n = vec3(0);
+        float air = 0.0;
+        float all = 0.0;
+        for (int w = -2; w < 2; w++) {
+            for (int v = -2; v < 2; v++) {
+                for (int u = -2; u < 2; u++) {
+                    vec3 off = vec3(u, v, w) + 0.5;
+                    vec3 weight = mix(vec3(0.35), vec3(1.0), lessThan(abs(off), vec3(1.0)));
+                    float k = weight.x * weight.y * weight.z;
+                    int bit = (u + cu + 2) + 5 * (v + cv + 2) + 25 * (w + 2);
+                    bool here = (solid[bit >> 5] >> (bit & 31) & 1u) != 0u;
+                    n += (here ? -k : k) * off;
+                    air += here ? 0.0 : k;
+                    all += k;
+                }
+            }
+        }
+        vec3 world = vec3(0);
+        world[ua] = n.x;
+        world[va] = n.y;
+        world[a] = n.z;
+        vec3 facing = vec3(faceStep(face));
+        world = dot(world, world) > 1e-4 ? normalize(world) : facing;
+        // Never facing away from the face it's on, which would light it from behind
+        if (dot(world, facing) < 0.2)
+        world = normalize(world + facing * (0.2 - dot(world, facing) + 0.05));
+        normals[corner >> 1] |= packOctahedral(world) << (16u * (corner & 1u));
+        // Flat land is half air: as open as can be. Less is a hollow.
+        float openness = clamp(air / all * 2.0, 0.0, 1.0);
+        open |= (1u + uint(round(openness * 254.0))) << (8u * corner);
+    }
+    cache[e + 13] = normals[0];
+    cache[e + 14] = normals[1];
+    cache[e + 15] = open;
+}
+
+// The way the land faces and how open it is where `local` is on a face whose corners are worked
+// out, 0-1 across it along its two axes
+void terrainAt(uint e, vec2 local, out vec3 normal, out float open) {
+    uint n0 = cache[e + 13];
+    uint n1 = cache[e + 14];
+    uint o = cache[e + 15];
+    vec3 a = mix(unpackOctahedral(n0 & 0xFFFFu), unpackOctahedral(n0 >> 16), local.x);
+    vec3 b = mix(unpackOctahedral(n1 & 0xFFFFu), unpackOctahedral(n1 >> 16), local.x);
+    normal = normalize(mix(a, b, local.y));
+    vec4 opens = (vec4(o & 0xFFu, (o >> 8) & 0xFFu, (o >> 16) & 0xFFu, o >> 24) - 1.0) / 254.0;
+    open = mix(mix(opens.x, opens.y, local.x), mix(opens.z, opens.w, local.x), local.y);
+}
+
+// For smooth land: how much of the sun reaches a point `local` across a face of it (0-1 along its
+// two axes), and the light bounced onto it, blended from what's kept for the face and for the three
+// faces of the land nearest the point beside it, the same way or a step up or down, by how near
+// their edges it is. So light and shade run on across the faces rather than changing face by face.
+void terrainBlend(Hit hit, vec2 local, inout float reaches, inout vec3 bounce) {
+    uint ua = (hit.axis + 1u) % 3u;
+    uint va = (hit.axis + 2u) % 3u;
+    ivec3 n = ivec3(hit.local_normal);
+    ivec3 du = ivec3(0);
+    du[ua] = local.x < 0.5 ? -1 : 1;
+    ivec3 dv = ivec3(0);
+    dv[va] = local.y < 0.5 ? -1 : 1;
+    float wu = abs(local.x - 0.5);
+    float wv = abs(local.y - 0.5);
+    float total = (1.0 - wu) * (1.0 - wv);
+    float sun = reaches * total;
+    vec3 light = bounce * total;
+    for (uint k = 1u; k < 4u; k++) {
+        float w = ((k & 1u) != 0u ? wu : 1.0 - wu) * ((k & 2u) != 0u ? wv : 1.0 - wv);
+        if (w < 0.01)
+        continue;
+        ivec3 c = ivec3(hit.coord) + ((k & 1u) != 0u ? du : ivec3(0)) + ((k & 2u) != 0u ? dv : ivec3(0));
+        if (isSolid(MAIN, c + n))
+        c += n;
+        else if (!isSolid(MAIN, c))
+        c -= n;
+        if (!isSolid(MAIN, c) || isSolid(MAIN, c + n))
+        continue;
+        Hit beside = hit;
+        beside.coord = uvec3(c);
+        uint e = cacheEntry(beside, false);
+        if (e == NO_ENTRY || cache[e + 6] == 0u)
+        continue;
+        uint samples;
+        vec3 l = cachedLight(e, samples);
+        if (samples == 0u)
+        continue;
+        sun += uintBitsToFloat(cache[e + 7]) * w;
+        light += l * w;
+        total += w;
+    }
+    reaches = sun / total;
+    bounce = light / total;
+}
+
 // Adds a sample of bounced light to a cache entry. Once it has plenty, half of what it has is
 // forgotten, so newer light counts for more. It's kept relative to view.cacheLevel, about how bright
 // everything lit by the sun and the sky is, so as the day goes round, what's gathered goes dimmer
@@ -1976,16 +2971,16 @@ float halton(uint i, uint base);
 // This is in two halves, so the shadow rays between them can go along with the others a pixel
 // traces, see directLight(). The first reads what's kept, and says whether this pixel is to work
 // it out again now and towards which point on the sun; `last` is for the second half.
-bool cachedDirectBegin(uint e, uint interval, out uint last, out float sun, out vec3 still, out float through, out vec3 towards) {
+bool cachedDirectBegin(uint e, uint interval, out uint last, out float sun, out vec3 still, out vec2 through, out vec3 towards) {
     sun = 0;
     still = vec3(0);
-    through = 0;
+    through = vec2(0);
     towards = pc.sun_direction.xyz;
     last = cache[e + 6];
     if (last != 0) {
         sun = uintBitsToFloat(cache[e + 7]);
         still = uintBitsToFloat(uvec3(cache[e + 8], cache[e + 9], cache[e + 10]));
-        through = uintBitsToFloat(cache[e + 11]);
+        through = unpackUnorm2x16(cache[e + 11]);
         // Only the pixel that gets to mark it done works it out again
         if (pc.frame + 1 - last < interval || atomicCompSwap(cache[e + 6], last, pc.frame + 1) != last)
         return false;
@@ -1998,8 +2993,8 @@ bool cachedDirectBegin(uint e, uint interval, out uint last, out float sun, out 
 }
 
 // The second half: blends what was just worked out, `reaches`, `light` from the lights that stay
-// put and `shining` through a leaf, into what's kept, and keeps it
-void cachedDirectEnd(uint e, uint last, float reaches, vec3 light, float shining, inout float sun, inout vec3 still, inout float through) {
+// put and `shining` into a crown of leaves, see directLight(), into what's kept, and keeps it
+void cachedDirectEnd(uint e, uint last, float reaches, vec3 light, vec2 shining, inout float sun, inout vec3 still, inout vec2 through) {
     float blend = last == 0 ? 1 : DIRECT_BLEND;
     sun = mix(sun, reaches, blend);
     still = mix(still, light, blend);
@@ -2008,7 +3003,7 @@ void cachedDirectEnd(uint e, uint last, float reaches, vec3 light, float shining
     cache[e + 8] = floatBitsToUint(still.r);
     cache[e + 9] = floatBitsToUint(still.g);
     cache[e + 10] = floatBitsToUint(still.b);
-    cache[e + 11] = floatBitsToUint(through);
+    cache[e + 11] = packUnorm2x16(through);
     if (last == 0) {
         // Marked done only once it's there to read
         memoryBarrierBuffer();
@@ -2048,7 +3043,7 @@ vec3 shadeSecondary(vec3 origin, vec3 dir, bool include_sun, float max_distance)
             return skyColor(dir) * 0.04;
         }
         // Seen in a reflection, the sky as it is; bounced into shade, only so much of it
-        return include_sun ? skyColor(dir) + sunDisc(dir) : skyColor(dir) * SKY_FILL;
+        return include_sun ? skySeen(dir) + sunDisc(dir) : skyColor(dir) * SKY_FILL;
     }
 
     uint material = hitMaterial(hit);
@@ -2073,7 +3068,12 @@ vec3 shadeSecondary(vec3 origin, vec3 dir, bool include_sun, float max_distance)
     vec3 direct;
     if (shadows && e != NO_ENTRY && cache[e + 6] != 0) {
         vec3 still = uintBitsToFloat(uvec3(cache[e + 8], cache[e + 9], cache[e + 10]));
-        direct = sunColor() * sunOn(hit.normal, uintBitsToFloat(cache[e + 7])) + still;
+        float sun = sunOn(hit.normal, uintBitsToFloat(cache[e + 7]));
+        direct = sunColor() * sun + still;
+        // Leaves with the light scattered about in their crown, so the light bounced off a crown's
+        // underside, and off its leaves onto each other, is as green as they look
+        if (hit.level == MAIN && isFoliage(material))
+        direct += leafScatter(hit.normal, vec3(1), unpackUnorm2x16(cache[e + 11]), sun);
     } else if (g_far_sun >= 0) {
         direct = sunColor() * sunOn(hit.normal, g_far_sun);
     } else {
@@ -2127,7 +3127,7 @@ vec3 shadeWater(vec3 dir, vec3 pos, vec3 normal, bool open_sea, Hit voxel, float
     vec3 mirrored = reflect(dir, normal);
     vec3 reflection = (pc.flags & FLAG_REFLECTIONS) != 0
         ? shadeSecondary(pos + normal * 1e-3, mirrored, true, REFLECTION_REACH * float(max(pc.world_size.w, 1u)))
-        : skyColor(mirrored) + sunDisc(mirrored);
+        : skySeen(mirrored) + sunDisc(mirrored);
     vec3 scatter = waterScatter();
 
     Hit hit;
@@ -2147,7 +3147,8 @@ vec3 shadeWater(vec3 dir, vec3 pos, vec3 normal, bool open_sea, Hit voxel, float
         bool is_bottom = (todo & 1u) != 0;
         todo &= todo - 1;
         Hit h = is_bottom ? hit : voxel;
-        float reaches, through;
+        float reaches;
+        vec2 through;
         vec3 still, moving;
         directLight(faceCenter(h), h.normal, sunOn(h.normal, 1) > 0, pc.sun_direction.xyz, false, vec3(0), ALL_LIGHTS, reaches, through, still, moving);
         vec3 light = sunColor() * sunOn(h.normal, reaches) + still + moving;
@@ -2435,7 +3436,8 @@ bool isFoliage(uint material) {
 }
 
 // Sunlight shining through a leaf from behind, brightest when looking towards the sun. `through`
-// is how much of it reaches the leaf's other side, see leafThrough().
+// is how much of it reaches the leaf's other side, through the leaves between it and the sun and
+// all, see throughLeaves(), so a leaf a layer or two into a crown still glows a little.
 vec3 leafTransmission(Hit hit, vec3 dir, vec3 albedo, float through) {
     if (!sunBehind(hit) || through <= 0)
     return vec3(0);
@@ -2444,6 +3446,17 @@ vec3 leafTransmission(Hit hit, vec3 dir, vec3 albedo, float through) {
     float towards_sun = pow(max(dot(dir, sun), 0), 4);
     // Light coming through is filtered by the leaf twice over, so it comes out more saturated
     return albedo * albedo * 2.5 * sunColor() * TRANSLUCENCY * (0.3 + 0.7 * behind) * (0.4 + 1.6 * towards_sun) * through;
+}
+
+// Light scattered about inside a crown by its leaves onto each other, onto a leaf whichever way it
+// faces: of the sunlight getting into the crown as far as it (`lit.x`), less where the sun's
+// straight on it already (`sun`), and of the sky over it (`lit.y`), more the more it faces down or
+// sideways, as the light bounced onto it from the leaves round it misses most of that. So the
+// underside of a crown is green rather than near black, and darker the deeper in.
+vec3 leafScatter(vec3 normal, vec3 albedo, vec2 lit, float sun) {
+    float up = pc.sun_direction.z >= -0.02 ? 1.0 : 0.0;
+    vec3 sky = ambientLight(vec3(0, 0, 1));
+    return albedo * (sunColor() * (lit.x * up * LEAF_SCATTER * (1.0 - 0.7 * sun)) + sky * (lit.y * LEAF_SKY * (0.6 - 0.4 * normal.z)));
 }
 
 // The sun map is an orthographic view of the world along the sunlight, from a plane outside it
@@ -2497,8 +3510,12 @@ vec3 atmosphere(vec3 origin, vec3 dir, float distance, vec3 color, inout uint se
     float radius;
     sunMapBasis(u, v, center, radius);
     bool beams = (pc.flags & FLAG_SUNBEAMS) != 0;
-    vec3 sun_light = (pc.flags & FLAG_SHAFTS) != 0 ? vec3(0) : sunColor() * hazePhase(dot(dir, pc.sun_direction.xyz)) * 0.3;
+    float golden = goldenHour();
+    float towards_sun = dot(dir, pc.sun_direction.xyz);
+    vec3 sun_light = (pc.flags & FLAG_SHAFTS) != 0 ? vec3(0) : sunColor() * (hazePhase(towards_sun) + haloPhase(towards_sun, golden)) * 0.3;
     vec3 sky_light = ambientLight(vec3(0, 0, 1)) * 0.8;
+    // In the golden hours the haze glows warm all round, not lilac
+    sky_light = mix(sky_light, luminance(sky_light) * vec3(1.2, 0.95, 0.68), golden * 0.4);
     float sea_level = pc.sun_direction.w;
 
     float step_length = reach / HAZE_SAMPLES;
@@ -2727,7 +3744,8 @@ vec3 shade(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out float d
         // one's feet stays, with nothing past the edge anyway.
         fade_end = min(fade_end, max(edgeAlong(origin, dir), 6.0 * float(pc.world_size.w)));
         float fade = smoothstep(0.7 * fade_end, fade_end, distance);
-        color = mix(color, skyColor(normalize(vec3(dir.xy, max(dir.z, 0.02)))), fade);
+        // Into the sky as it's seen, so far hills fade into the blue or the golden glow behind them
+        color = mix(color, skySeen(normalize(vec3(dir.xy, max(dir.z, 0.02)))), fade);
         kept *= 1 - fade;
     }
     // Only as much of the color as still shows through the haze goes with the voxel's color,
@@ -2747,6 +3765,9 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
     bool solid;
     float through = 0;
     uint material = 0;
+    g_detail = (pc.flags & FLAG_DETAIL) != 0u;
+    g_detail_left = DETAIL_VOXELS;
+    g_leaf_gap = false;
     for (uint k = 0;; k++) {
         solid = trace(origin + dir * through, dir, false, far - through, hit, steps);
         hit.t += through;
@@ -2770,11 +3791,66 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
     }
     g_sway = false;
     g_clear_leaves = false;
+    g_detail = false;
+    // Leaves move in the wind, so they can't be averaged over many frames while they do: only while
+    // their patch leans over or stands up again, see sway(), as in between they're as still as
+    // anything else and kept for as many frames, so they don't shimmer
+    if ((pc.flags & FLAG_WIND) != 0 && solid && hit.level != ANIMAL && sways(material)) {
+        vec3 p = hit.level == NEAR ? fromNear(vec3(hit.coord)) : vec3(hit.coord);
+        vec3 to_camera = p - view.pixelToRay[3].xyz;
+        float reach = SWAY_REACH * float(max(pc.world_size.w, 1u));
+        if (dot(to_camera, to_camera) < reach * reach && sway(p, pc.haze.y) != sway(p, pc.haze.y - SWAY_SETTLE))
+        g_dynamic = true;
+    }
     // Leaves blown aside are lit as they are where they grow, so their light and shade move with
     // them rather than flickering as they sway in and out of the shade of others
     if (solid && hit.shift != ivec3(0)) {
         hit.coord = uvec3(ivec3(hit.coord) - hit.shift);
         hit.shift = ivec3(0);
+    }
+    // A sub-voxel of fine detail is lit as the face of its voxel that's open to the air, which has
+    // light kept for it, see detailHit(); seen down a crack, that of the voxel in front of it. Its own
+    // face's way is for the sun on it.
+    uint fine = FINE && solid && hit.level == MAIN ? hit.fine : 0u;
+    ivec3 fine_voxel = ivec3(hit.coord);
+    // Kept from the hit, as the rays to the sun below go through fine detail too
+    uvec2 fine_mask = g_fine_mask;
+    vec4 fine_ground = g_ground;
+    if ((fine & (1u << 12)) != 0u)
+    hit.coord = uvec3(ivec3(hit.coord) + faceStep((fine >> 9) & 7u));
+    // Smooth ground: the side of a step of ground a voxel high is lit as the top of its voxel, so
+    // the steps up a slope don't show as bands of light and shade. Higher drops keep their own
+    // faces, crisp, and so does everything that isn't ground.
+    if (SMOOTH && (pc.flags & FLAG_SMOOTH_GROUND) != 0u && fine == 0u && solid && hit.level == MAIN && abs(hit.normal.z) < 0.5 && detailGround(material)) {
+        ivec3 c = ivec3(hit.coord);
+        const ivec3 up = ivec3(0, 0, 1);
+        if (!isSolid(MAIN, c + up) && isSolid(MAIN, c + ivec3(hit.normal) - up)) {
+            hit.axis = 2u;
+            hit.normal = vec3(up);
+            hit.local_normal = hit.normal;
+        }
+    }
+    // And under an overhang, the underside of a step of rock a voxel or two out is lit as the side
+    // of the rock under it, which it's the next step of: undersides see neither the sun nor much of
+    // the sky, so each step showed as a dark dot, row on row of them up the overhang. The rock under
+    // it is looked for straight in from it each way, two in, then in on the slant.
+    if (SMOOTH && (pc.flags & FLAG_SMOOTH_GROUND) != 0u && fine == 0u && solid && hit.level == MAIN && hit.normal.z < -0.5 && flowingRock(material)) {
+        ivec3 below = ivec3(hit.coord) - ivec3(0, 0, 1);
+        for (uint k = 0u; k < 12u; k++) {
+            uint w = k & 3u;
+            ivec3 way = ivec3(w == 0u ? 1 : (w == 1u ? -1 : 0), w == 2u ? 1 : (w == 3u ? -1 : 0), 0);
+            // On the slant, in along this way and the next one round, lit as the side facing this
+            // way, which is open where the voxel on that side of it is air
+            ivec3 slant = ivec3(-way.y, way.x, 0);
+            ivec3 rock = k < 4u ? below - way : (k < 8u ? below - 2 * way : below - way - slant);
+            if (isSolid(MAIN, rock) && !isSolid(MAIN, rock + way)) {
+                hit.coord = uvec3(rock);
+                hit.axis = w < 2u ? 0u : 1u;
+                hit.normal = vec3(way);
+                hit.local_normal = hit.normal;
+                break;
+            }
+        }
     }
     WaterHit water;
     bool wet = traceWater(origin, dir, solid ? hit.t : far, water);
@@ -2815,7 +3891,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         } else {
             distance = -1;
             guide.w = 6;
-            return skyColor(dir) + sunDisc(dir) + realmNight(dir);
+            return skySeen(dir) + sunDisc(dir) * (FINE && g_leaf_gap ? 0.12 : 1.0) + realmNight(dir);
         }
     } else {
         distance = hit.t;
@@ -2847,13 +3923,16 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         g_dynamic = true;
         if (hit.level == ANIMAL && (animals[hit.instance].info.z == TINT_LIT || animals[hit.instance].info.z == TINT_BOLT))
         g_sky_lit = true;
-        // Leaves move in the wind, so they can't be averaged over many frames
-        if ((pc.flags & FLAG_WIND) != 0 && hit.level != ANIMAL && sways(material))
-        g_dynamic = true;
         bool held = hit.level == ANIMAL && animals[hit.instance].info.y == HELD;
         if (held)
         g_held = true;
         g_no_body = held;
+        if ((fine & FINE_INSIDE) != 0u && (uint(view.detail.z) & 4u) == 0u) {
+            vec3 n = vec3(faceStep((fine >> 6) & 7u));
+            vec3 albedo = realmAlbedo(hit, material) * (0.8 + 0.4 * float(hash(landscapeCoord(MAIN, uvec3(fine_voxel)) >> 1u) & 255u) / 255.0);
+            guide = vec4(albedo, faceId(n));
+            return albedo * ambientLight(n) * 0.3;
+        }
         vec3 face = faceCenter(hit);
 
         bool gi = (pc.flags & FLAG_GI) != 0;
@@ -2869,7 +3948,7 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         bool leaf = isFoliage(material);
         float sun;
         vec3 local;
-        float through = 0;
+        vec2 through = vec2(0);
         bool cached = shadows && e != NO_ENTRY;
         uint last = 0;
         float reaches = 0;
@@ -2892,14 +3971,51 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
         } else {
             unpackShape(shape, normal, ao);
         }
+        // Natural land lit as smooth land: its normal and how open it is from the land round about,
+        // over a few voxels, running on smoothly from face to face, see terrainCorners(). Worked out
+        // when the face is new to the light cache, and now and then after to follow the land changing.
+        bool terrain = TERRAIN && (pc.flags & FLAG_SMOOTH_TERRAIN) != 0u && hit.level == MAIN && e != NO_ENTRY && naturalTerrain(material);
+        vec2 terrain_at = vec2(0.5);
+        vec3 terrain_bounce = vec3(0);
+        float open = 1.0;
+        if (terrain) {
+            if (cache[e + 15] == 0u || (reshape && ((pc.frame / 2u + e / CACHE_WORDS) & 15u) == 0u))
+            terrainCorners(hit.coord, uint(faceId(hit.local_normal)), e);
+            uint ua = (hit.axis + 1u) % 3u;
+            uint va = (hit.axis + 2u) % 3u;
+            vec3 local = clamp(origin + dir * hit.t - vec3(hit.coord), 0.0, 1.0);
+            terrain_at = vec2(local[ua], local[va]);
+            terrainAt(e, terrain_at, normal, open);
+            ao = mix(0.25, 1.0, open);
+            uint kept;
+            terrain_bounce = cachedLight(e, kept);
+        }
         // Spells and the like move too fast to keep their light, so theirs is worked out every frame
-        float new_reaches, new_through;
+        float new_reaches;
+        vec2 new_through;
         vec3 new_still, new_moving;
-        directLight(face, normal, fresh && sunOn(normal, 1) > 0, towards, fresh && leaf && sunBehind(hit), voxelPoint(hit, 0.5 + towards * 0.9),
+        // Sub-voxels face every way, so the sun's looked for whichever way the face they're lit as does
+        bool detailed = fine != 0u;
+        // Smoothed ground looks for the sun from a voxel over its face, so the steps it's smoothed
+        // over don't shade it in steps
+        bool smoothed = (FINE || SMOOTH) && hit.level == MAIN && hit.normal.z > 0.5 && detailGround(material) && ((fine & FINE_GROUND) != 0u || (SMOOTH && !detailed && (pc.flags & FLAG_SMOOTH_GROUND) != 0u));
+        g_leaf_light = FINE && (pc.flags & FLAG_DETAIL) != 0u;
+        // The light getting into the crown as far as a face of leaves, whichever way it faces, with
+        // the sun up: worked out when the face is new, and after that on only one in LEAF_INTERVAL
+        // of the times its light is, see throughLeaves()
+        bool into_crown = fresh && leaf && hit.level == MAIN && pc.sun_direction.z >= -0.02 && (!cached || last == 0u || hash(e ^ pc.frame) % LEAF_INTERVAL == 0u);
+        directLight(smoothed ? face + vec3(0, 0, 1) : face, normal, fresh && (sunOn(normal, 1) > 0 || detailed), towards, into_crown, voxelPoint(hit, 0.5 + towards * 0.9),
             fresh ? ALL_LIGHTS : MOVING_LIGHTS, new_reaches, new_through, new_still, new_moving);
+        g_leaf_light = false;
         if (cached) {
+            if (fresh && !into_crown && leaf && pc.sun_direction.z >= -0.02)
+            new_through = through;
             if (fresh)
             cachedDirectEnd(e, last, new_reaches, new_still, new_through, reaches, still, through);
+            // Smooth land: the sun and the bounce kept for this face blended with those of the faces
+            // next to it, by how near their edges the point is, so neither changes in steps of a voxel
+            if (terrain)
+            terrainBlend(hit, terrain_at, reaches, terrain_bounce);
             sun = sunOn(normal, reaches);
             local = still + new_moving;
             // Facing away from the sun says nothing about whether it shines round about
@@ -2911,7 +4027,71 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             through = new_through;
         }
 
+        g_soft_albedo = terrain;
+        // Rock's colour painted on, with smooth shading or without; view.detail.z & 32 leaves it its
+        // voxel by voxel colour, for comparing
+        bool flowing = hit.level == MAIN && flowingRock(material) && (uint(view.detail.z) & 32u) == 0u;
+        g_flowing = flowing;
         vec3 albedo = realmAlbedo(hit, material);
+        g_soft_albedo = false;
+        g_flowing = false;
+        if (flowing) {
+            float vpm = float(max(pc.world_size.w, 1u));
+            vec3 p = (voxelPoint(hit, vec3(0)) + clamp(pos - voxelPoint(hit, vec3(0)), 0.0, 1.0) + vec3(pc.window.xy, 0)) / vpm;
+            // How far under the top of the ground there it is, which the map of the grass keeps
+            float ground_top;
+            grassAt(ivec2(hit.coord.xy), ground_top);
+            albedo = rockColor(albedo, material, p, normal, open, ground_top > 0.0 ? (ground_top - pos.z) / vpm : 0.0);
+        }
+        // view.detail.z & 4 shows what's drawn how: sub-voxels of rock red, leaves green, ground
+        // blue, ground seen through smoothed ground magenta, whole voxels grey
+        if (FINE && (uint(view.detail.z) & 4u) != 0u) {
+            g_dynamic = true;
+            vec3 tag = !detailed ? vec3(0.3) : ((fine & FINE_LEAF) != 0u ? vec3(0.1, 0.8, 0.1)
+                : ((fine & FINE_GROUND) != 0u ? ((fine & (1u << 12)) != 0u ? vec3(0.9, 0.1, 0.9) : vec3(0.1, 0.3, 0.9)) : vec3(0.9, 0.2, 0.1)));
+            guide = vec4(1, 1, 1, 7);
+            return tag * (0.5 + 0.5 * max(dot(detailed ? vec3(faceStep((fine >> 6) & 7u)) : hit.normal, normalize(vec3(0.3, 0.5, 0.8))), 0.0));
+        }
+        // A sub-voxel: the sun on its own face, kept off it by the sub-voxels round it, shaded by
+        // them and by how deep down a crack it is, and a shade of its own
+        vec3 fine_normal = normal;
+        if (detailed) {
+            uint fine_face = (fine >> 6) & 7u;
+            uint b = fine & 63u;
+            ivec3 sub = ivec3(b & 3u, (b >> 2) & 3u, b >> 4);
+            // The sub-voxel's own face, over the way the surface round it faces, so the rock keeps
+            // its shape in the light as well as its crags
+            fine_normal = normalize(0.7 * vec3(faceStep(fine_face)) + normal);
+            float shining = cached ? reaches : new_reaches;
+            bool ground = (fine & FINE_GROUND) != 0u;
+            bool rock = (fine & (FINE_LEAF | FINE_GROUND)) == 0u;
+            // The smoothed ground mostly by the way the ground faces round about, as the whole voxels
+            // are lit, a little by its slope where the sub-voxel is: by its slope alone, steps a few
+            // voxels wide would still show as bands where it's steeper
+            if (ground) {
+                vec2 f = (vec2(sub.xy) + 0.5) * 0.25;
+                vec4 h = fine_ground;
+                vec2 slope = vec2(mix(h.y - h.x, h.w - h.z, f.y), mix(h.z - h.x, h.w - h.y, f.x));
+                fine_normal = normalize(normal + 0.3 * normalize(vec3(-slope, 1.0)));
+            }
+            sun = sunOn(fine_normal, shining);
+            // view.detail.z & 1 leaves the fine shadows out, for measuring what they cost
+            if (rock && sun > 0 && shadows && (uint(view.detail.z) & 1u) == 0u)
+            sun *= fineShadow(fine_voxel, sub, fine_face, sunPoint(vec2(random(seed), random(seed))), (fine & FINE_HALVED) != 0u, fine_mask);
+            float depth = float((fine >> 16) & 7u);
+            ao *= 1.0 - (ground ? 0.03 : 0.08) * float((fine >> 13) & 7u) - 0.04 * depth;
+            uvec3 g = landscapeCoord(MAIN, uvec3(fine_voxel)) * 4u + uvec3(sub);
+            float shade = float(hash(g) & 255u) / 255.0;
+            if (rock) {
+                albedo *= (0.9 + 0.16 * shade) * (1.0 - 0.04 * depth);
+            } else if (ground) {
+                albedo *= 0.94 + 0.12 * shade;
+            } else {
+                // Each leaf a little lighter or darker than the next
+                float tone = float(hash(landscapeCoord(MAIN, uvec3(fine_voxel)) >> 1u) & 255u) / 255.0;
+                albedo *= (0.8 + 0.4 * tone) * (0.95 + 0.1 * shade);
+            }
+        }
         vec3 glow = tintAnimal(hit, albedo) + emission(material);
         if (material == MAT_FOAM && hit.level != ANIMAL) {
             albedo *= foamFlow(hit);
@@ -2937,9 +4117,17 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
             albedo *= 0.6;
         }
         color = albedo * (sunColor() * sun + local) + glow;
-        if (leaf)
-        color += leafTransmission(hit, dir, albedo, through);
-        guide = vec4(albedo, faceId(hit.normal));
+        if (leaf) {
+            // A leaf's lit through from behind by its own face's way
+            Hit behind = hit;
+            if (detailed)
+            behind.normal = vec3(faceStep((fine >> 6) & 7u));
+            color += leafTransmission(behind, dir, albedo, through.x);
+            color += leafScatter(fine_normal, albedo, through, sun) * ao;
+        }
+        // The denoiser keeps sub-voxels facing different ways apart
+        // and smooth land isn't kept apart face by face, so its light's smoothed across them
+        guide = vec4(albedo, faceId(detailed ? vec3(faceStep((fine >> 6) & 7u)) : (terrain ? normal : hit.normal)));
 
         vec3 indirect = vec3(0);
         bool bounce = false;
@@ -2954,6 +4142,8 @@ vec3 shadeSurface(vec3 origin, vec3 dir, inout uint seed, inout uint steps, out 
                 // take a sample from every pixel that sees them, so they fill in fast, and after
                 // that only the odd one. Far off, after the first, only some of the pixels do.
                 indirect = cachedLight(e, samples);
+                if (terrain && cached && samples > 0u)
+                indirect = terrain_bounce;
                 uint wanted = far_face ? FAR_CACHE_SAMPLES : CACHE_SAMPLES;
                 bool filling = samples < wanted && (!far_face || samples == 0 || random(seed) < FAR_SAMPLE_CHANCE);
                 if (filling || random(seed) < 1.0 / 64.0) {
