@@ -6658,6 +6658,23 @@ impl Game {
         });
     }
 
+    /// For screenshots of a busy scene, see src\crowd.rs: `n` skulls strewn on the ground round
+    /// `feet`, from a meter out to `reach` meters, enough to fill what's drawn
+    pub fn strew_props(&mut self, feet: Vector3<f64>, n: usize, reach: f64) {
+        let vpm = self.combat.vpm();
+        for k in 0..n {
+            let a = k as f64 * 2.399;
+            let r = 1.0 + (reach - 1.0) * ((k as f64 + 0.5) / n as f64).sqrt();
+            self.props.push((Look::Skull, feet + Vector3::new(a.cos() * r, a.sin() * r, 0.0) * vpm, a));
+        }
+    }
+
+    /// A powder shell's burst at `at`, `radius` meters round, hurting nothing, for screenshots, see
+    /// src\crowd.rs and Combat::burst_for_show()
+    pub fn burst_for_show(&mut self, at: Vector3<f64>, radius: f64) {
+        self.combat.burst_for_show(at, radius);
+    }
+
     /// What to draw for the shader: the weapon in hand first, then the nearest animals, food,
     /// props and things flying about around the camera
     pub fn instances(&self, world: &World, view: &View) -> Vec<AnimalInstance> {

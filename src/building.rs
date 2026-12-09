@@ -2032,6 +2032,13 @@ impl App {
                         let gate = Vector3::new((at[0] + 3) as f64, at[1] as f64, at[2] as f64) * BLOCK as f64 - origin;
                         self.look_from(gate + Vector3::new(0.0, -2.5 * vpm, 1.6 * vpm), gate + Vector3::new(0.0, 3.0 * vpm, 1.0 * vpm));
                     }
+                    // Inside, the gate shut, looking across the floor at the far wall's windows,
+                    // for the light coming in through them
+                    "room" => {
+                        let inside = Vector3::new((at[0] + 3) as f64, at[1] as f64 + 1.4, at[2] as f64 + 3.4) * BLOCK as f64 - origin;
+                        let far = Vector3::new((at[0] + 3) as f64, (at[1] + 5) as f64, at[2] as f64 + 0.8) * BLOCK as f64 - origin;
+                        self.look_from(inside, far);
+                    }
                     "side" => {
                         let middle = Vector3::new((at[0] + 3) as f64, (at[1] + 3) as f64, at[2] as f64) * BLOCK as f64 - origin;
                         self.look_from(middle + Vector3::new(-7.0 * vpm, -6.0 * vpm, 3.5 * vpm), middle + Vector3::new(0.0, 0.0, 1.5 * vpm));

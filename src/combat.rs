@@ -14680,6 +14680,14 @@ impl Combat {
         self.cap_sparks();
     }
 
+    /// A powder shell's burst at `at`, `radius` meters round, as explode() draws it, hurting nothing
+    /// and leaving no mark: for screenshots of one going off in a busy scene, see src\crowd.rs
+    pub fn burst_for_show(&mut self, at: Vector3<f64>, radius: f64) {
+        let look = Element::look(None);
+        self.blasts.push(Blast { position: at, look, radius, life: 0.45, lifetime: 0.45 });
+        self.sparks(at, 30, 4.0 + radius * 2.5, look, -0.2, 0.8);
+    }
+
     /// A boss falling at `at`, `size` meters round: a burst of light and sparks
     pub fn fell(&mut self, at: Vector3<f64>, size: f64) {
         let holy = Element::look(Some(Element::Holy));
