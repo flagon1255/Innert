@@ -736,6 +736,9 @@ impl App {
         if let Some(day) = setting("day").and_then(|v| v.parse::<u32>().ok()) {
             self.cycle.clock.day = day;
         }
+        if let Some(day) = setting("moon").and_then(crate::daynight::DayNight::day_of_moon_named) {
+            self.cycle.clock.day = day;
+        }
         if let Some(hour) = setting("time").and_then(|v| v.parse::<f64>().ok()) {
             self.cycle.set_hour(hour);
         }

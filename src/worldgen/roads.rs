@@ -170,11 +170,16 @@ pub(super) struct Lamp {
 }
 
 /// The light the iron lamps and the oil lanterns give: lit only after dark, see by_night(). Bright
-/// enough to throw a pool of light on the road under them from up on their posts, the iron lamps'
-/// the brighter. The oil lanterns' redder, so they flicker, see flicker() in main.rs; the iron
-/// lamps' too white to.
-pub const IRON_LAMP_LIGHT: [f32; 3] = [4.2, 3.5, 2.5];
-pub const OIL_LAMP_LIGHT: [f32; 3] = [2.6, 1.3, 0.5];
+/// enough to throw a wide pool of warm light on the road under them from up on their posts, out
+/// to about halfway to the next, so a lit road reads as a lit road all along, the iron lamps' the
+/// brighter. The oil lanterns' redder, so they flicker, see flicker() in main.rs; the iron lamps'
+/// too white to. Not so bright the road straight under them or the post goes white.
+pub const IRON_LAMP_LIGHT: [f32; 3] = [9.4, 7.35, 3.8];
+pub const OIL_LAMP_LIGHT: [f32; 3] = [5.2, 2.6, 0.9];
+/// How far, in meters, each kind's light reaches: about half of LAMP_EVERY and more, so the pools
+/// of light along a road just about meet
+pub const IRON_LAMP_REACH: f32 = 15.0;
+pub const OIL_LAMP_REACH: f32 = 13.0;
 
 /// How much of a light of `color` shines, given how much of the day's light there is, `day`, 0
 /// at night to 1 by day, see daynight::daylight(): the roads' lamps none by day, coming up as the
@@ -1530,7 +1535,7 @@ fn iron_lamp(foot: Vec3, toward: [f32; 2]) -> (Vec<Shape>, Light) {
     s.push(clear([x - 0.09, y - 0.09, g + 0.3], [x + 0.09, y + 0.09, g + 0.55], DARK_STEEL));
     s.push(clear([x - 0.21, y - 0.21, g - 0.45], [x + 0.21, y + 0.21, g + 0.3], CUT_STONE));
     // Just out towards the road and under the lantern, so it doesn't stand in its own light's way
-    let light = Light { position: [x + toward[0] * 0.35, y + toward[1] * 0.35, c - 0.45], color: IRON_LAMP_LIGHT, reach: 9.0 };
+    let light = Light { position: [x + toward[0] * 0.35, y + toward[1] * 0.35, c - 0.45], color: IRON_LAMP_LIGHT, reach: IRON_LAMP_REACH };
     (s, light)
 }
 
@@ -1552,7 +1557,7 @@ fn oil_lamp(foot: Vec3, toward: [f32; 2]) -> (Vec<Shape>, Light) {
     s.push(Shape::capsule([x, y, g + 2.58], [tip[0] + toward[0] * 0.08, tip[1] + toward[1] * 0.08, g + 2.66], 0.045, 0.04, WOOD, BARK_DARK, false));
     s.push(Shape::capsule([x, y, g + 2.05], [x + toward[0] * 0.45, y + toward[1] * 0.45, g + 2.6], 0.03, 0.03, WOOD, AIR, false));
     s.push(Shape::capsule([x, y, g - 0.45], [x, y, g + 2.75], 0.075, 0.065, WOOD, BARK_DARK, false));
-    let light = Light { position: [tip[0], tip[1], c - 0.4], color: OIL_LAMP_LIGHT, reach: 7.0 };
+    let light = Light { position: [tip[0], tip[1], c - 0.4], color: OIL_LAMP_LIGHT, reach: OIL_LAMP_REACH };
     (s, light)
 }
 
@@ -1927,6 +1932,44 @@ mod tests {
         whole.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert!(!near.is_empty());
         assert_eq!(near, whole);
+    }
+
+    /// The lamps throw a wide, warm pool of light down on the road, out most of the way to the next
+    /// lamp, without the road straight under them going white: worked out as localLight() in
+    /// traverse.comp does, on flat ground along the middle of a road four meters across. The iron
+    /// lamps the brighter and steady, the oil lanterns redder, so they flicker.
+    #[test]
+    fn lamps_light_the_road_well() {
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        // The light on the ground `along` meters down the road from the foot of a lamp standing
+        // off the edge of it
+        let on_road = |kind: LampKind, along: f32| {
+            let foot = [0.0, -(2.0 + LAMP_OUT), 0.0];
+            let (_, light) = if kind == LampKind::Iron { iron_lamp(foot, [0.0, 1.0]) } else { oil_lamp(foot, [0.0, 1.0]) };
+            let to = [light.position[0] - along, light.position[1], light.position[2]];
+            let d = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+            let t = ((d / light.reach - 0.5) / 0.5).clamp(0.0, 1.0);
+            let fade = 1.0 - t * t * (3.0 - 2.0 * t);
+            luma(light.color) * (to[2] / d) * fade / (0.3 + d * d)
+        };
+        // About as bright as moonlight, or brighter
+        let pool = |kind: LampKind| (0..200).map(|k| k as f32 * 0.1).take_while(|&along| on_road(kind, along) > 0.03).last().unwrap_or(0.0);
+        let (iron, oil) = (pool(LampKind::Iron), pool(LampKind::Oil));
+        println!("pools of light along the road: iron lamps {iron:.1} m, oil lanterns {oil:.1} m either way; under them {:.2} and {:.2}", on_road(LampKind::Iron, 0.0), on_road(LampKind::Oil, 0.0));
+        assert!(iron >= 6.0 && oil >= 4.0, "pools too small: {iron} m, {oil} m");
+        // Some light reaching most of the way to the next lamp, iron lamps standing either side by
+        // turns
+        assert!(on_road(LampKind::Iron, 0.9 * LAMP_EVERY[0] / 2.0) > 0.005);
+        assert!(on_road(LampKind::Oil, 0.75 * LAMP_EVERY[1] / 2.0) > 0.002);
+        assert!(IRON_LAMP_REACH >= LAMP_EVERY[0] * 0.75 && OIL_LAMP_REACH >= LAMP_EVERY[1] * 0.5);
+        // Not white straight under them
+        assert!(on_road(LampKind::Iron, 0.0) < 1.0 && on_road(LampKind::Oil, 0.0) < 1.0);
+        assert!(on_road(LampKind::Iron, 0.0) > on_road(LampKind::Oil, 0.0));
+        // Warm, the iron lamps too white to flicker (see flicker() in main.rs), the oil redder
+        for c in [IRON_LAMP_LIGHT, OIL_LAMP_LIGHT] {
+            assert!(c[0] > c[1] && c[1] > c[2]);
+        }
+        assert!(IRON_LAMP_LIGHT[1] / IRON_LAMP_LIGHT[0] >= 0.78 && OIL_LAMP_LIGHT[1] / OIL_LAMP_LIGHT[0] < 0.6);
     }
 
     /// A map of the roads over a few kilometers, two meters a pixel: towns white, castles red, roads
