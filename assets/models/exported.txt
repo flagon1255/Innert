@@ -5741,70 +5741,157 @@ weapons/battlestaff/miasma_binding.vox: Battle Staff, binding: Miasma Binding
 weapons/battlestaff/fen_binding.vox: Battle Staff, binding: Fenwrapped Binding
 weapons/battlestaff/locust_binding.vox: Battle Staff, binding: Locust Binding
 weapons/flail/iron_flail_ball.vox: Flail, blade: Iron Flail Ball
+weapons/flail/iron_flail_ball_frame_2.vox: Flail, blade: Iron Flail Ball, frame 2 of 3
+weapons/flail/iron_flail_ball_frame_3.vox: Flail, blade: Iron Flail Ball, frame 3 of 3
 weapons/flail/studded_flail_ball.vox: Flail, blade: Studded Flail Ball
+weapons/flail/studded_flail_ball_frame_2.vox: Flail, blade: Studded Flail Ball, frame 2 of 3
+weapons/flail/studded_flail_ball_frame_3.vox: Flail, blade: Studded Flail Ball, frame 3 of 3
 weapons/flail/morningstar_head.vox: Flail, blade: Morningstar
+weapons/flail/morningstar_head_frame_2.vox: Flail, blade: Morningstar, frame 2 of 3
+weapons/flail/morningstar_head_frame_3.vox: Flail, blade: Morningstar, frame 3 of 3
 weapons/flail/twin_flail_heads.vox: Flail, blade: Twin Flail Heads
+weapons/flail/twin_flail_heads_frame_2.vox: Flail, blade: Twin Flail Heads, frame 2 of 3
+weapons/flail/twin_flail_heads_frame_3.vox: Flail, blade: Twin Flail Heads, frame 3 of 3
 weapons/flail/millstone_head.vox: Flail, blade: Millstone Head
+weapons/flail/millstone_head_frame_2.vox: Flail, blade: Millstone Head, frame 2 of 3
+weapons/flail/millstone_head_frame_3.vox: Flail, blade: Millstone Head, frame 3 of 3
 weapons/flail/ember_brazier.vox: Flail, blade: Ember Brazier
+weapons/flail/ember_brazier_frame_2.vox: Flail, blade: Ember Brazier, frame 2 of 3
+weapons/flail/ember_brazier_frame_3.vox: Flail, blade: Ember Brazier, frame 3 of 3
 weapons/flail/rime_brazier.vox: Flail, blade: Rime Brazier
+weapons/flail/rime_brazier_frame_2.vox: Flail, blade: Rime Brazier, frame 2 of 3
+weapons/flail/rime_brazier_frame_3.vox: Flail, blade: Rime Brazier, frame 3 of 3
 weapons/flail/gravestone_flail.vox: Flail, blade: Gravestone Flail
+weapons/flail/gravestone_flail_frame_2.vox: Flail, blade: Gravestone Flail, frame 2 of 3
+weapons/flail/gravestone_flail_frame_3.vox: Flail, blade: Gravestone Flail, frame 3 of 3
 weapons/flail/tempest_thresher.vox: Flail, blade: Tempest Thresher
+weapons/flail/tempest_thresher_frame_2.vox: Flail, blade: Tempest Thresher, frame 2 of 3
+weapons/flail/tempest_thresher_frame_3.vox: Flail, blade: Tempest Thresher, frame 3 of 3
 weapons/flail/dawn_brazier.vox: Flail, blade: Dawn Brazier
+weapons/flail/dawn_brazier_frame_2.vox: Flail, blade: Dawn Brazier, frame 2 of 3
+weapons/flail/dawn_brazier_frame_3.vox: Flail, blade: Dawn Brazier, frame 3 of 3
 weapons/flail/triple_ball_flail.vox: Flail, blade: Three-Ball Flail
+weapons/flail/triple_ball_flail_frame_2.vox: Flail, blade: Three-Ball Flail, frame 2 of 3
+weapons/flail/triple_ball_flail_frame_3.vox: Flail, blade: Three-Ball Flail, frame 3 of 3
 weapons/flail/grinning_skull_flail.vox: Flail, blade: Grinning Skull
+weapons/flail/grinning_skull_flail_frame_2.vox: Flail, blade: Grinning Skull, frame 2 of 3
+weapons/flail/grinning_skull_flail_frame_3.vox: Flail, blade: Grinning Skull, frame 3 of 3
 weapons/flail/geode_flail.vox: Flail, blade: Geode Flail Head
+weapons/flail/geode_flail_frame_2.vox: Flail, blade: Geode Flail Head, frame 2 of 3
+weapons/flail/geode_flail_frame_3.vox: Flail, blade: Geode Flail Head, frame 3 of 3
 weapons/flail/ruinous_orbit_head.vox: Flail, blade: Ruinous Orbit
+weapons/flail/ruinous_orbit_head_frame_2.vox: Flail, blade: Ruinous Orbit, frame 2 of 3
+weapons/flail/ruinous_orbit_head_frame_3.vox: Flail, blade: Ruinous Orbit, frame 3 of 3
 weapons/flail/stormcatcher_flail_head.vox: Flail, blade: Stormcatcher Head
+weapons/flail/stormcatcher_flail_head_frame_2.vox: Flail, blade: Stormcatcher Head, frame 2 of 3
+weapons/flail/stormcatcher_flail_head_frame_3.vox: Flail, blade: Stormcatcher Head, frame 3 of 3
 weapons/flail/spiked_wheel_flail.vox: Flail, blade: Spiked Wheel
+weapons/flail/spiked_wheel_flail_frame_2.vox: Flail, blade: Spiked Wheel, frame 2 of 3
+weapons/flail/spiked_wheel_flail_frame_3.vox: Flail, blade: Spiked Wheel, frame 3 of 3
 weapons/flail/drill_flail.vox: Flail, blade: Drill Head
+weapons/flail/drill_flail_frame_2.vox: Flail, blade: Drill Head, frame 2 of 3
+weapons/flail/drill_flail_frame_3.vox: Flail, blade: Drill Head, frame 3 of 3
 weapons/flail/forgewheel_flail.vox: Flail, blade: Forgewheel
+weapons/flail/forgewheel_flail_frame_2.vox: Flail, blade: Forgewheel, frame 2 of 3
+weapons/flail/forgewheel_flail_frame_3.vox: Flail, blade: Forgewheel, frame 3 of 3
 weapons/flail/leather_grip.vox: Flail, hilt: Leather Grip
+weapons/flail/leather_grip_frame_2.vox: Flail, hilt: Leather Grip, frame 2 of 3
 weapons/flail/wooden_hilt.vox: Flail, hilt: Wooden Hilt
+weapons/flail/wooden_hilt_frame_2.vox: Flail, hilt: Wooden Hilt, frame 2 of 3
 weapons/flail/wrapped_grip.vox: Flail, hilt: Wrapped Grip
+weapons/flail/wrapped_grip_frame_2.vox: Flail, hilt: Wrapped Grip, frame 2 of 3
 weapons/flail/duelist_hilt.vox: Flail, hilt: Duelist's Hilt
+weapons/flail/duelist_hilt_frame_2.vox: Flail, hilt: Duelist's Hilt, frame 2 of 3
 weapons/flail/heavy_hilt.vox: Flail, hilt: Heavy Hilt
+weapons/flail/heavy_hilt_frame_2.vox: Flail, hilt: Heavy Hilt, frame 2 of 3
 weapons/flail/executioner_hilt.vox: Flail, hilt: Executioner's Hilt
+weapons/flail/executioner_hilt_frame_2.vox: Flail, hilt: Executioner's Hilt, frame 2 of 3
 weapons/flail/vampiric_hilt.vox: Flail, hilt: Vampiric Hilt
+weapons/flail/vampiric_hilt_frame_2.vox: Flail, hilt: Vampiric Hilt, frame 2 of 3
 weapons/flail/tempest_hilt.vox: Flail, hilt: Tempest Hilt
+weapons/flail/tempest_hilt_frame_2.vox: Flail, hilt: Tempest Hilt, frame 2 of 3
 weapons/flail/kings_hilt.vox: Flail, hilt: Hilt of the Fallen King
+weapons/flail/kings_hilt_frame_2.vox: Flail, hilt: Hilt of the Fallen King, frame 2 of 3
 weapons/flail/hollow_hilt.vox: Flail, hilt: Hollow Hilt
+weapons/flail/hollow_hilt_frame_2.vox: Flail, hilt: Hollow Hilt, frame 2 of 3
 weapons/flail/stormlotus_hilt.vox: Flail, hilt: Stormlotus Hilt
+weapons/flail/stormlotus_hilt_frame_2.vox: Flail, hilt: Stormlotus Hilt, frame 2 of 3
 weapons/flail/berserker_grip.vox: Flail, hilt: Berserker's Grip
+weapons/flail/berserker_grip_frame_2.vox: Flail, hilt: Berserker's Grip, frame 2 of 3
 weapons/flail/wheel_pommel_grip.vox: Flail, hilt: Wheel-Pommel Grip
+weapons/flail/wheel_pommel_grip_frame_2.vox: Flail, hilt: Wheel-Pommel Grip, frame 2 of 3
 weapons/flail/ebony_crescent_hilt.vox: Flail, hilt: Ebony Crescent Hilt
+weapons/flail/ebony_crescent_hilt_frame_2.vox: Flail, hilt: Ebony Crescent Hilt, frame 2 of 3
 weapons/flail/fanged_bone_hilt.vox: Flail, hilt: Fanged Bone Hilt
+weapons/flail/fanged_bone_hilt_frame_2.vox: Flail, hilt: Fanged Bone Hilt, frame 2 of 3
 weapons/flail/faceted_obsidian_hilt.vox: Flail, hilt: Faceted Obsidian Hilt
+weapons/flail/faceted_obsidian_hilt_frame_2.vox: Flail, hilt: Faceted Obsidian Hilt, frame 2 of 3
 weapons/flail/knuckled_bone_grip.vox: Flail, hilt: Bone Grip
+weapons/flail/knuckled_bone_grip_frame_2.vox: Flail, hilt: Bone Grip, frame 2 of 3
 weapons/flail/spiral_cord_grip.vox: Flail, hilt: Spiral Cord Grip
+weapons/flail/spiral_cord_grip_frame_2.vox: Flail, hilt: Spiral Cord Grip, frame 2 of 3
 weapons/flail/ribbed_grip.vox: Flail, hilt: Ribbed Grip
+weapons/flail/ribbed_grip_frame_2.vox: Flail, hilt: Ribbed Grip, frame 2 of 3
 weapons/flail/obsidian_claw_grip.vox: Flail, hilt: Obsidian Claw Grip
+weapons/flail/obsidian_claw_grip_frame_2.vox: Flail, hilt: Obsidian Claw Grip, frame 2 of 3
 weapons/flail/runed_bone_grip.vox: Flail, hilt: Runed Bone Grip
+weapons/flail/runed_bone_grip_frame_2.vox: Flail, hilt: Runed Bone Grip, frame 2 of 3
+weapons/flail/jade_spiral_grip.vox: Flail, hilt: Jade Spiral Grip
+weapons/flail/jade_spiral_grip_frame_2.vox: Flail, hilt: Jade Spiral Grip, frame 2 of 3
 weapons/flail/iron_core.vox: Flail, core: Iron Core
+weapons/flail/iron_core_frame_2.vox: Flail, core: Iron Core, frame 2 of 3
 weapons/flail/quartz_core.vox: Flail, core: Quartz Core
+weapons/flail/quartz_core_frame_2.vox: Flail, core: Quartz Core, frame 2 of 3
 weapons/flail/amber_core.vox: Flail, core: Amber Core
+weapons/flail/amber_core_frame_2.vox: Flail, core: Amber Core, frame 2 of 3
 weapons/flail/ember_core.vox: Flail, core: Ember Core
+weapons/flail/ember_core_frame_2.vox: Flail, core: Ember Core, frame 2 of 3
 weapons/flail/rime_core.vox: Flail, core: Rime Core
+weapons/flail/rime_core_frame_2.vox: Flail, core: Rime Core, frame 2 of 3
 weapons/flail/venom_core.vox: Flail, core: Venom Core
+weapons/flail/venom_core_frame_2.vox: Flail, core: Venom Core, frame 2 of 3
 weapons/flail/storm_core.vox: Flail, core: Storm Core
+weapons/flail/storm_core_frame_2.vox: Flail, core: Storm Core, frame 2 of 3
 weapons/flail/void_heart.vox: Flail, core: Void Heart
+weapons/flail/void_heart_frame_2.vox: Flail, core: Void Heart, frame 2 of 3
 weapons/flail/sun_core.vox: Flail, core: Sun Core
+weapons/flail/sun_core_frame_2.vox: Flail, core: Sun Core, frame 2 of 3
 weapons/flail/heart_of_winter.vox: Flail, core: Heart of Winter
+weapons/flail/heart_of_winter_frame_2.vox: Flail, core: Heart of Winter, frame 2 of 3
 weapons/flail/glacier_core.vox: Flail, core: Glacier Core
+weapons/flail/glacier_core_frame_2.vox: Flail, core: Glacier Core, frame 2 of 3
 weapons/flail/heart_of_the_horde.vox: Flail, core: Heart of the Horde
+weapons/flail/heart_of_the_horde_frame_2.vox: Flail, core: Heart of the Horde, frame 2 of 3
 weapons/flail/trappers_knot.vox: Flail, core: Trapper's Knot
+weapons/flail/trappers_knot_frame_2.vox: Flail, core: Trapper's Knot, frame 2 of 3
 weapons/flail/rending_core.vox: Flail, core: Rending Core
+weapons/flail/rending_core_frame_2.vox: Flail, core: Rending Core, frame 2 of 3
 weapons/flail/quaking_core.vox: Flail, core: Quaking Core
+weapons/flail/quaking_core_frame_2.vox: Flail, core: Quaking Core, frame 2 of 3
 weapons/flail/plagueheart_core.vox: Flail, core: Plagueheart
+weapons/flail/plagueheart_core_frame_2.vox: Flail, core: Plagueheart, frame 2 of 3
 weapons/flail/maelstrom_core.vox: Flail, core: Maelstrom Core
+weapons/flail/maelstrom_core_frame_2.vox: Flail, core: Maelstrom Core, frame 2 of 3
 weapons/flail/quakeheart.vox: Flail, core: Quakeheart
+weapons/flail/quakeheart_frame_2.vox: Flail, core: Quakeheart, frame 2 of 3
 weapons/flail/garnet_core.vox: Flail, core: Garnet Core
+weapons/flail/garnet_core_frame_2.vox: Flail, core: Garnet Core, frame 2 of 3
 weapons/flail/dawnshard_core.vox: Flail, core: Dawnshard Core
+weapons/flail/dawnshard_core_frame_2.vox: Flail, core: Dawnshard Core, frame 2 of 3
 weapons/flail/weeping_core.vox: Flail, core: Weeping Core
+weapons/flail/weeping_core_frame_2.vox: Flail, core: Weeping Core, frame 2 of 3
 weapons/flail/choir_core.vox: Flail, core: Choir Core
+weapons/flail/choir_core_frame_2.vox: Flail, core: Choir Core, frame 2 of 3
 weapons/flail/heart_of_the_mountain.vox: Flail, core: Heart of the Mountain
+weapons/flail/heart_of_the_mountain_frame_2.vox: Flail, core: Heart of the Mountain, frame 2 of 3
 weapons/flail/orbit_heart.vox: Flail, core: Orbit Heart
+weapons/flail/orbit_heart_frame_2.vox: Flail, core: Orbit Heart, frame 2 of 3
 weapons/flail/star_core.vox: Flail, core: Star Core
+weapons/flail/star_core_frame_2.vox: Flail, core: Star Core, frame 2 of 3
 weapons/flail/watching_eye_core.vox: Flail, core: Watching Eye
+weapons/flail/watching_eye_core_frame_2.vox: Flail, core: Watching Eye, frame 2 of 3
+weapons/flail/boulder_core.vox: Flail, core: Boulder Heart
+weapons/flail/boulder_core_frame_2.vox: Flail, core: Boulder Heart, frame 2 of 3
 weapons/maul/iron_maul_head.vox: Maul, blade: Iron Maul Head
 weapons/maul/stone_maul_head.vox: Maul, blade: Stone Maul Head
 weapons/maul/anvil_head.vox: Maul, blade: Anvil Head

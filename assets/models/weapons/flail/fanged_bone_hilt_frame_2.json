@@ -1,0 +1,42 @@
+{
+  "what": "Flail, hilt: Fanged Bone Hilt, frame 2 of 3",
+  "voxels_per_meter": 192.0,
+  "size": [
+    10,
+    8,
+    84
+  ],
+  "pivot": [
+    4.032,
+    4.032,
+    4.0
+  ],
+  "anchor": null,
+  "origin": [
+    -4,
+    -4,
+    -4
+  ],
+  "points": {
+    "grip": [
+      0.0,
+      0.0,
+      0.18380000000000002
+    ],
+    "lash_root": [
+      0.0,
+      0.0,
+      0.4928
+    ],
+    "tip": [
+      0.0,
+      0.0,
+      0.8628
+    ]
+  },
+  "note": "One part of a weapon. The scene's middle is the weapon's foot or pommel, as the part sits on its family's reference weapon; on any weapon it's drawn as it is here from where the code puts the part. The points are the code's, and stay as they are whatever the part's shape.",
+  "written": [
+    11880,
+    "33bc7114f1cde21c"
+  ]
+}

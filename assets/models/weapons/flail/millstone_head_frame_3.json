@@ -1,0 +1,42 @@
+{
+  "what": "Flail, blade: Millstone Head, frame 3 of 3",
+  "voxels_per_meter": 192.0,
+  "size": [
+    38,
+    38,
+    42
+  ],
+  "pivot": [
+    18.960726257429066,
+    18.96738142472865,
+    3.2561306718873677
+  ],
+  "anchor": null,
+  "origin": [
+    -19,
+    -19,
+    -3
+  ],
+  "points": {
+    "grip": [
+      0.0,
+      0.0,
+      0.1736
+    ],
+    "lash_root": [
+      0.0,
+      0.0,
+      0.4826
+    ],
+    "tip": [
+      0.0,
+      0.0,
+      0.8525999999999999
+    ]
+  },
+  "note": "One part of a weapon. The scene's middle is the weapon's foot or pommel, as the part sits on its family's reference weapon; on any weapon it's drawn as it is here from where the code puts the part. The points are the code's, and stay as they are whatever the part's shape.",
+  "written": [
+    87880,
+    "a3b41f434fcc1679"
+  ]
+}
