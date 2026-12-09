@@ -1112,7 +1112,7 @@ impl Combat {
                 self.keep_power_marks(power, &[feet + up * 0.05 * vpm], NOVA_REACH / NOVA_SPEED);
                 self.landed(center);
                 self.zone(ZoneKind::Signature(SigZone::Power(Lasting::Nova)), &profile, center, Vector3::zeros(), NOVA_REACH, NOVA_REACH / NOVA_SPEED + 0.35, base * 1.5);
-                self.cues.push(Cue::here(Sound::Toll, 1.0).pitched(0.7));
+                self.cues.push(Cue::here(Sound::Glow, 0.9).pitched(0.7));
                 self.cues.push(Cue::here(Sound::Burst, 0.6).pitched(0.8));
                 self.flashes.push(Flash { position: center + up * vpm, color: light, reach: 12.0, life: 0.4, lifetime: 0.4 });
                 self.shake = self.shake.max(0.5);
@@ -2389,7 +2389,7 @@ impl Combat {
                     self.fine(z.position, v, look, 0.4, 0.3);
                 }
             }
-            // Tolling, a ring rolling out from it each time, through what it reaches
+            // Pulsing, a swell of light and a ring rolling out from it each time, through what it reaches
             Lasting::Beacon => {
                 if z.owed < BEACON_TOLLS && age >= z.owed * BEACON_TOLL {
                     z.owed += 1.0;
@@ -2398,7 +2398,7 @@ impl Combat {
                     if (z.position - arena.view.eye).norm() > 4.5 * vpm {
                         self.swells.push(Swell { model: PILLAR, position: z.position, radius: 0.9, life: 0.5, lifetime: 0.5 });
                     }
-                    self.cues.push(Cue::at(Sound::Toll, z.position, 0.9).pitched(0.8 + 0.12 * z.owed as f32));
+                    self.cues.push(Cue::at(Sound::Glow, z.position, 0.7).pitched(0.8 + 0.12 * z.owed as f32));
                     self.landed(z.position);
                 }
                 let reached = (0.5 + BEACON_SPEED * (age - z.dwell)).min(z.radius);

@@ -894,7 +894,7 @@ impl Combat {
                 self.launch(&holy, Some(Missile::arrow(weapon.arrowhead(), true)), Form::Bolt, from, lead(from, to, 55.0, ARROW_GRAVITY * 0.4, vpm) * 55.0 * vpm, base * 0.8, ARROW_GRAVITY * 0.4);
                 self.signed(Sig::Lantern);
                 self.cues.push(Cue::here(Sound::Twang, 0.9).pitched(1.15));
-                self.cues.push(Cue::here(Sound::Chime, 0.5).pitched(1.7));
+                self.cues.push(Cue::here(Sound::Pluck, 0.3).pitched(1.7));
             }
             Special::Chainshot => {
                 let from = self.held_point(weapon, view, false);
@@ -999,9 +999,9 @@ impl Combat {
                     p.size = 1.9;
                 }
                 self.cues.push(Cue::here(Sound::Cast(Element::look(Some(Element::Holy)) as u8), 0.9).pitched(1.2));
-                self.cues.push(Cue::here(Sound::Chime, 0.6).pitched(1.5));
+                self.cues.push(Cue::here(Sound::Pluck, 0.4).pitched(1.5));
             }
-            // A ball of flame flung out of the censer as it rings, coming down where it's aimed
+            // A ball of flame flung out of the censer as it swings, coming down where it's aimed
             Special::EmberKnell => {
                 let fire = tinted(&profile, Element::Fire);
                 let from = self.held_point(weapon, view, false);
@@ -1013,7 +1013,7 @@ impl Combat {
                 if let Some(p) = self.projectiles.last_mut() {
                     p.size = 1.7;
                 }
-                self.cues.push(Cue::here(Sound::Toll, 1.0).pitched(1.3));
+                self.cues.push(Cue::here(Sound::Smoulder, 0.7).pitched(1.3));
                 self.cues.push(Cue::here(Sound::Breath, 0.35).pitched(1.7));
             }
             // At what's aimed at, turning after it, or at the ground there
@@ -1289,7 +1289,7 @@ impl Combat {
                 }
                 self.cap_sparks();
                 self.flashes.push(Flash { position: at + up * vpm, color: Element::Fire.light(), reach: 6.0, life: 0.25, lifetime: 0.25 });
-                self.cues.push(Cue::at(Sound::Toll, at, 0.55).pitched(1.5 + 0.2 * depth as f32));
+                self.cues.push(Cue::at(Sound::Smoulder, at, 0.45).pitched(1.5 + 0.2 * depth as f32));
                 if depth < ECHO_DEPTH {
                     for j in Combat::foes_round(arena, at, ECHO_REACH) {
                         if arena.animals[j].id == id {
@@ -1707,7 +1707,7 @@ impl Combat {
         self.flashes.push(Flash { position: at, color: Element::Holy.light(), reach: 10.0, life: 0.35, lifetime: 0.35 });
         self.sparks(at, 12, 2.5, Element::look(Some(Element::Holy)), -0.1, 0.5);
         self.cues.push(Cue::at(Sound::Summon, at, 0.8).pitched(1.5));
-        self.cues.push(Cue::at(Sound::Chime, at, 0.7).pitched(1.2));
+        self.cues.push(Cue::at(Sound::Pluck, at, 0.4).pitched(1.2));
     }
 
     /// A glowing ring of `element` set rolling out from `center` along the ground to `reach`
@@ -1784,7 +1784,7 @@ impl Combat {
         self.blasts.push(Blast { position: center + up * 0.5 * vpm, look, radius: 1.3, life: 0.45, lifetime: 0.45 });
         self.sparks(center + up * 0.5 * vpm, 16, 4.0, look, -0.1, 0.5);
         self.flashes.push(Flash { position: center + up * vpm, color: Element::Fire.light(), reach: 14.0, life: 0.4, lifetime: 0.4 });
-        self.cues.push(Cue::at(Sound::Toll, center, 1.0).pitched(0.95));
+        self.cues.push(Cue::at(Sound::Smoulder, center, 0.9).pitched(0.95));
         self.cues.push(Cue::at(Sound::Burst, center, 0.6).pitched(1.2));
         self.shake = self.shake.max(0.4);
         for i in Combat::foes_round(arena, center, KNELL_REACH) {
@@ -1990,7 +1990,7 @@ impl Combat {
             self.strike(arena, &profile, i, Blow { damage: z.damage, crit: false, heavy: false, from: z.position, depth: 0, element: Some(Element::Holy) });
         }
         self.flashes.push(Flash { position: z.position, color: Element::Holy.light(), reach: 9.0, life: 0.2, lifetime: 0.2 });
-        self.cues.push(Cue::at(Sound::Chime, z.position, 0.5).pitched(1.3));
+        self.cues.push(Cue::at(Sound::Pluck, z.position, 0.3).pitched(1.3));
     }
 
     /// Caltrops lying on the ground: every quarter second what's standing on any of them slowed,
@@ -2260,7 +2260,7 @@ impl Combat {
             z.dwell += 1.0;
             let at = rune_at(z.position, k, vpm);
             self.sparks(at, 6, 1.5, Element::look(Some(Element::Holy)), -0.3, 0.5);
-            self.cues.push(Cue::at(Sound::Chime, at, 0.6).pitched(1.0 + 0.07 * k as f32));
+            self.cues.push(Cue::at(Sound::Pluck, at, 0.4).pitched(1.0 + 0.07 * k as f32));
             for &i in &inside {
                 self.strike(arena, &profile, i, Blow { damage: z.damage * 0.02, crit: false, heavy: false, from: at, depth: 1, element: Some(Element::Holy) });
             }
@@ -2285,7 +2285,7 @@ impl Combat {
                 s.staggered = s.staggered.max(0.6);
             }
             self.flashes.push(Flash { position: z.position + up * 2.0 * vpm, color: Element::Holy.light(), reach: 18.0, life: 0.6, lifetime: 0.6 });
-            self.cues.push(Cue::at(Sound::Toll, z.position, 1.0).pitched(1.3));
+            self.cues.push(Cue::at(Sound::Glow, z.position, 0.8).pitched(1.3));
             self.cues.push(Cue::at(Sound::Summon, z.position, 0.7).pitched(0.8));
             self.shake = self.shake.max(0.6);
         }
@@ -2366,7 +2366,7 @@ impl Combat {
             SigZone::Lantern => {
                 self.sparks(z.position, 16, 3.0, Element::look(Some(Element::Holy)), -0.1, 0.6);
                 self.flashes.push(Flash { position: z.position, color: Element::Holy.light(), reach: 10.0, life: 0.4, lifetime: 0.4 });
-                self.cues.push(Cue::at(Sound::Toll, z.position, 0.5).pitched(1.8));
+                self.cues.push(Cue::at(Sound::Glow, z.position, 0.4).pitched(1.8));
             }
             // Snapping shut: everything near dragged in, then torn at
             SigZone::Rift => {

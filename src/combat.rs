@@ -8089,7 +8089,7 @@ impl Combat {
                     let away = arena.animals[i].position - ground;
                     arena.animals[i].status.push = Vector3::new(away.x, away.y, 0.0).try_normalize(1e-6).unwrap_or(Vector3::x()) * 8.0 * vpm;
                 }
-                self.cues.push(Cue::at(Sound::Toll, ground, 0.8).pitched(1.4));
+                self.cues.push(Cue::at(Sound::Glow, ground, 0.6).pitched(1.4));
                 self.shake = self.shake.max(0.6);
             }
             ZoneKind::Cyclone => {
@@ -9629,7 +9629,7 @@ impl Combat {
                 }
                 self.cap_sparks();
                 self.flashes.push(Flash { position: target + Vector3::new(0.0, 0.0, 2.0 * vpm), color: Element::Blood.light(), reach: 16.0, life: 0.7, lifetime: 0.7 });
-                self.cues.push(Cue::here(Sound::Toll, 0.9).pitched(0.5));
+                self.cues.push(Cue::here(Sound::Glow, 0.7).pitched(0.5));
                 self.cues.push(Cue::here(Sound::Wail, 0.45).pitched(0.6));
             }
             // From over the player's head, or where the shot that carried it burst
@@ -9704,7 +9704,7 @@ impl Combat {
             Special::SoulSiphon => self.siphon = Some(Siphon { left: 3.0, profile: profile.clone(), damage: base * 0.9 }),
             Special::Stasis => {
                 self.stases.push(Stasis { position: target + Vector3::new(0.0, 0.0, 1.0 * vpm), radius: 6.0, life: 6.0, tick: 0.0, profile: profile.clone(), damage: base * 0.15 });
-                self.cues.push(Cue::at(Sound::Toll, target, 1.0).pitched(0.5));
+                self.cues.push(Cue::at(Sound::Glow, target, 0.8).pitched(0.5));
             }
             // One great bolt, through everything in a line, pinning it
             Special::Ballista => {
@@ -10037,7 +10037,7 @@ impl Combat {
                     z.tick = 0.35;
                 }
                 self.cues.push(Cue::at(Sound::Summon, ground, 1.0).pitched(0.6));
-                self.cues.push(Cue::at(Sound::Toll, ground, 0.5).pitched(1.6));
+                self.cues.push(Cue::at(Sound::Glow, ground, 0.4).pitched(1.6));
             }
             Special::Shatterwave => later(&mut self.pending, 0.38, Act::Shatter, base * 2.0),
             Special::Cyclone => {
@@ -10165,7 +10165,7 @@ impl Combat {
                     }
                     self.cap_sparks();
                 }
-                self.cues.push(Cue::here(Sound::Chime, 1.0));
+                self.cues.push(Cue::here(Sound::Pluck, 0.6));
                 self.messages.push(format!("{} marked: your shots seek them out and hit 50% harder for 10 s.", near.len()));
             }
             // One at a time, the nearest to the crosshair first, each a moment after the last

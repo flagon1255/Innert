@@ -353,7 +353,7 @@ impl Combat {
                 self.sparks(at, 4, 4.0, look, -0.4, 0.5);
             }
             self.cues.push(Cue::at(Sound::Burst, z.position, 1.0).pitched(0.8));
-            self.cues.push(Cue::at(Sound::Toll, z.position, 0.6).pitched(1.4));
+            self.cues.push(Cue::at(Sound::Glow, z.position, 0.5).pitched(1.4));
             self.shake = self.shake.max(0.4);
         }
     }

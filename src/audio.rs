@@ -1,8 +1,10 @@
 //! Sound: swings, bowstrings, spells and hits, beasts growling and bones rattling, footsteps on
-//! whatever's underfoot, birds, and the wind and water all around. Every sound but one is a
-//! recording, kept compressed in assets\sounds and built into the program; see CREDITS.txt there
-//! for where each came from. The one that isn't, the soft run of plucked strings when something
-//! good comes, is made here, see plucked(). They're decoded on a thread of their own as soon as the game starts, so they're
+//! whatever's underfoot, birds, and the wind and water all around. Most sounds are recordings,
+//! kept compressed in assets\sounds and built into the program; see CREDITS.txt there for where
+//! each came from. A few soft ones are made here instead: the run of plucked strings when
+//! something good comes, see plucked(), and the horn at dusk, the hum of a gate, the swell of
+//! light, the soft pluck of a mark and the ember knell's smoulder, see MADE, which took the place
+//! of bells. They're decoded on a thread of their own as soon as the game starts, so they're
 //! ready long before the menu is. Sounds out in the world are quieter and duller further away and
 //! come from their side. Everything is mixed together and goes out through a limiter, so however
 //! much happens at once it never clips.
@@ -145,8 +147,20 @@ pub enum Sound {
     Ricochet,
     /// An orb's beam pouring out, a crackling buzz
     Beam,
-    /// A bell tolling, deep and long
-    Toll,
+    /// A low, gentle horn swelling up and dying away: the dusk coming on, and the dawn. Made here,
+    /// see horn().
+    Horn,
+    /// A soft airy whoosh over a low hum: a gate or portal standing. Made here, see hum().
+    Hum,
+    /// A warm, rounded swell of light, a soft chord rising and fading: a nova, a beacon's pulse,
+    /// holy light blazing up. Made here, see glow().
+    Glow,
+    /// A quiet, soft pluck: a mark set on a quarry, a rune written, a lantern's light. Made here,
+    /// see pluck().
+    Pluck,
+    /// A muffled crackle of embers over a low thrum: a censer's ember knell. Made here, see
+    /// smoulder().
+    Smoulder,
     /// Something conjured: a breath of air rising with a shimmer of chimes
     Summon,
     /// A hex cast: a dark whisper over a low rush
@@ -197,8 +211,6 @@ pub enum Sound {
     Billow,
     /// A blade's edge cut loose as a crescent of light: steel ringing out over a sweeping hiss
     Shing,
-    /// A mark set on a quarry: a small bell
-    Chime,
     /// A rocket going up: a sputtering hiss, ending in a crackling pop
     Rocket,
     /// A charge: feet pounding and a rush of air building
@@ -350,7 +362,239 @@ fn decode_all(threads: usize) -> Library {
         }
     }
     library.insert(Sound::Fanfare, (0..PLUCKED.len()).map(|k| finish(Sound::Fanfare, plucked(k), PLUCKED_GAIN)).collect());
+    for &(sound, make, gain) in MADE {
+        library.insert(sound, (0..MADE_VERSIONS).map(|k| finish(sound, normalized(make(k as u32)), gain)).collect());
+    }
     library
+}
+
+/// The sounds made here rather than recorded, soft ones that took the place of bells: what each
+/// is the sound of, what makes version `k` of it, -1 to 1, and how loud it plays. Each is low and
+/// warm, eased in rather than struck, with next to nothing up where a bell rings and hurts the
+/// ear, and quiet beside the sounds of a fight.
+#[rustfmt::skip]
+const MADE: &[(Sound, fn(u32) -> Vec<f32>, f32)] = &[
+    (Sound::Horn, horn, 0.42),
+    (Sound::Hum, hum, 0.45),
+    (Sound::Glow, glow, 0.42),
+    (Sound::Pluck, pluck, 0.38),
+    (Sound::Smoulder, smoulder, 0.5),
+];
+
+/// How many versions of each made sound there are, a little different each, so the same one
+/// isn't heard twice running
+const MADE_VERSIONS: usize = 3;
+
+/// `samples` brought to a peak of 1
+fn normalized(mut samples: Vec<f32>) -> Vec<f32> {
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    samples.iter_mut().for_each(|s| *s /= peak.max(1e-6));
+    samples
+}
+
+/// Rises smoothly from 0 at `t` 0 to 1 at `t` 1, flat at both ends, so nothing starts with a click
+/// or a strike
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A soft hush of noise, -1 to 1, the same every time for the same `seed`
+struct Hush {
+    seed: u32,
+}
+
+impl Hush {
+    fn next(&mut self) -> f32 {
+        random(&mut self.seed) * 2.0 - 1.0
+    }
+}
+
+/// A gentle two-pole low-pass: what's above `cutoff` hertz falls away
+struct Muffler {
+    k: f32,
+    a: f32,
+    b: f32,
+}
+
+impl Muffler {
+    fn new(cutoff: f32) -> Muffler {
+        Muffler { k: 1.0 - (-2.0 * PI * cutoff / RATE as f32).exp(), a: 0.0, b: 0.0 }
+    }
+
+    fn set(&mut self, cutoff: f32) {
+        self.k = 1.0 - (-2.0 * PI * cutoff / RATE as f32).exp();
+    }
+
+    fn next(&mut self, x: f32) -> f32 {
+        self.a += (x - self.a) * self.k;
+        self.b += (self.a - self.b) * self.k;
+        self.b
+    }
+}
+
+/// The dusk's warning, version `k`: a low horn, a round tone with a few soft overtones, swelling
+/// up over half a second, a fifth over it coming in a moment later, a slow waver as it's held and
+/// a breath of air under it, then dying away. The overtones come up a little as it swells, the way
+/// a horn brightens blown harder, and fall away first.
+fn horn(k: u32) -> Vec<f32> {
+    let length = 3.2;
+    let n = (length * RATE as f32) as usize;
+    let mut out = vec![0.0f32; n];
+    let overtones = [1.0, 0.5, 0.26, 0.13, 0.06, 0.03];
+    let mut breath = Hush { seed: 11 + k };
+    let mut air = Muffler::new(450.0);
+    let tune = 1.0 + 0.004 * k as f32;
+    for (root, loud, from) in [(130.81 * tune, 1.0, 0.0), (196.0 * tune, 0.45, 0.35)] {
+        let mut phase = 0.0f32;
+        for (t, s) in out.iter_mut().enumerate() {
+            let time = t as f32 / RATE as f32 - from;
+            if time < 0.0 {
+                continue;
+            }
+            // Each held until 1.3 s in and dying away over the 1.8 s after, together
+            let swell = ease(time / 0.6) * (1.0 - ease((time + from - 1.3) / 1.8));
+            let waver = 1.0 + 0.003 * ease((time - 0.5) / 0.6) * (2.0 * PI * 4.6 * time).sin();
+            phase += 2.0 * PI * root * waver / RATE as f32;
+            let mut v = 0.0;
+            for (h, &a) in overtones.iter().enumerate() {
+                v += a * swell.powf(0.5 * h as f32) * (phase * (h + 1) as f32).sin();
+            }
+            *s += loud * swell * v;
+        }
+    }
+    for (t, s) in out.iter_mut().enumerate() {
+        let time = t as f32 / RATE as f32;
+        let swell = ease(time / 0.6) * (1.0 - ease((time - 1.3) / 1.8));
+        *s += 0.25 * swell * air.next(breath.next());
+    }
+    out
+}
+
+/// A gate or portal standing, version `k`: a soft rush of air, its noise kept low and drifting up
+/// then back down, and under it a low hum, two tones a fifth apart, the lower one beating very
+/// slowly against a twin of itself so the hum seems to breathe
+fn hum(k: u32) -> Vec<f32> {
+    let length = 2.6;
+    let n = (length * RATE as f32) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut rush = Hush { seed: 23 + k };
+    let (mut low, mut high, mut soft) = (Muffler::new(300.0), Muffler::new(300.0), Muffler::new(1400.0));
+    let tune = 1.0 + 0.005 * k as f32;
+    for (t, s) in out.iter_mut().enumerate() {
+        let time = t as f32 / RATE as f32;
+        // The rush: noise between two low-passes, a band drifting from 250 Hz up to 900 and back
+        let rise = ease(time / 0.8) * (1.0 - ease((time - 0.8) / 1.5));
+        let centre = 250.0 + 650.0 * rise;
+        low.set(centre * 1.6);
+        high.set(centre * 0.6);
+        let x = rush.next();
+        // and its top taken off again, so it's a breath of air rather than a hiss
+        let band = soft.next(low.next(x) - high.next(x));
+        let whoosh = ease(time / 0.7) * (1.0 - ease((time - 0.7) / 1.6));
+        // The hum
+        let held = ease(time / 0.5) * (1.0 - ease((time - 1.0) / (length - 1.05)));
+        let f = 98.0 * tune;
+        let tone = (2.0 * PI * f * time).sin() + (2.0 * PI * f * 1.006 * time).sin() + 0.6 * (2.0 * PI * f * 1.5 * time).sin() + 0.2 * (2.0 * PI * f * 2.0 * time).sin();
+        *s = 3.0 * whoosh * band + 0.32 * held * tone;
+    }
+    out
+}
+
+/// A swell of light, version `k`: a soft major chord, each note a pair of sines a hair apart so it
+/// shimmers gently rather than rings, rising over an eighth of a second and fading over the next
+/// second and a half, with a breath of air lifting through it
+fn glow(k: u32) -> Vec<f32> {
+    let length = 1.8;
+    let n = (length * RATE as f32) as usize;
+    let mut out = vec![0.0f32; n];
+    let chord = [(220.0, 1.0), (277.18, 0.7), (329.63, 0.6), (440.0, 0.3)];
+    let mut breath = Hush { seed: 37 + k };
+    let mut air = Muffler::new(700.0);
+    let spread = 0.0015 + 0.0005 * k as f32;
+    for (t, s) in out.iter_mut().enumerate() {
+        let time = t as f32 / RATE as f32;
+        let swell = ease(time / 0.13) * (-(time - 0.13).max(0.0) / 0.55).exp() * (1.0 - ease((time - 1.2) / 0.6));
+        let mut v = 0.0;
+        for &(f, a) in &chord {
+            for detune in [1.0 - spread, 1.0 + spread] {
+                let w = 2.0 * PI * f * detune * time;
+                v += a * (w.sin() + 0.15 * (2.0 * w).sin());
+            }
+        }
+        *s = swell * v + 0.6 * swell * air.next(breath.next());
+    }
+    out
+}
+
+/// A mark set, version `k`: one soft pluck of a low string, its few overtones gone almost at once,
+/// a breath of a wooden tock under it, all of it rounded off so nothing in it is sharp
+fn pluck(k: u32) -> Vec<f32> {
+    let length = 0.7;
+    let n = (length * RATE as f32) as usize;
+    let mut out = vec![0.0f32; n];
+    let pitch = 329.63 * (1.0 + 0.006 * k as f32);
+    let overtones = [1.0, 0.3, 0.1, 0.04];
+    let mut tock = Hush { seed: 41 + k };
+    let mut wood = Muffler::new(900.0);
+    let mut round = Muffler::new(2200.0);
+    for (t, s) in out.iter_mut().enumerate() {
+        let time = t as f32 / RATE as f32;
+        let attack = ease(time / 0.036);
+        let fade = 1.0 - ease((time - 0.45) / 0.25);
+        let mut v = 0.0;
+        for (h, &a) in overtones.iter().enumerate() {
+            let h = h as f32 + 1.0;
+            v += a * (2.0 * PI * pitch * h * time).sin() * (-time * h.powf(0.9) / 0.16).exp();
+        }
+        let knock = 0.5 * wood.next(tock.next()) * ease(time / 0.015) * (-time / 0.03).exp();
+        *s = round.next(attack * fade * v + knock);
+    }
+    out
+}
+
+/// An ember knell, version `k`: a low thrum, two tones an octave apart pulsing slowly as they die
+/// away, with embers crackling over it, thinning out, every crackle a soft little puff of noise
+/// with its top taken off so it pops rather than snaps, and a dull whump of flame at the start
+fn smoulder(k: u32) -> Vec<f32> {
+    let length = 1.7;
+    let n = (length * RATE as f32) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut seed = 53 + k;
+    // The crackles: where each starts, how long it lasts and how loud
+    let mut crackles = Vec::new();
+    let mut at = 0.03f32;
+    while at < 1.4 {
+        let rate = 45.0 * (1.0 - at / 1.4) + 3.0;
+        at += -(1.0 - random(&mut seed)).max(1e-4).ln() / rate;
+        crackles.push((at, 0.006 + 0.012 * random(&mut seed), 0.25 + 0.75 * random(&mut seed)));
+    }
+    let mut noise = Hush { seed: 59 + k };
+    let mut embers = Muffler::new(1300.0);
+    let mut flame = Muffler::new(260.0);
+    let tune = 1.0 + 0.008 * k as f32;
+    let mut next = 0;
+    for (t, s) in out.iter_mut().enumerate() {
+        let time = t as f32 / RATE as f32;
+        let f = 65.0 * tune;
+        let throb = 1.0 - 0.25 * (0.5 - 0.5 * (2.0 * PI * 6.0 * time).cos());
+        let thrum = ease(time / 0.05) * (-time / 0.5).exp() * (1.0 - ease((time - 1.3) / 0.4)) * throb;
+        let tone = (2.0 * PI * f * time).sin() + 0.45 * (2.0 * PI * f * 2.0 * time).sin() + 0.15 * (2.0 * PI * f * 3.0 * time).sin();
+        while next < crackles.len() && crackles[next].0 + crackles[next].1 < time {
+            next += 1;
+        }
+        let x = noise.next();
+        let mut crackle = 0.0;
+        for &(start, long, loud) in crackles[next..].iter().take_while(|c| c.0 <= time) {
+            let u = (time - start) / long;
+            if u < 1.0 {
+                crackle += loud * (PI * u).sin().powi(2);
+            }
+        }
+        let whump = ease(time / 0.03) * (-time / 0.12).exp();
+        *s = thrum * tone + 0.9 * embers.next(x * crackle) + 1.6 * whump * flame.next(x);
+    }
+    out
 }
 
 /// The notes of the gentle run played when something good comes, in hertz, one run each: a harp
@@ -736,12 +980,24 @@ pub fn wind_level(height: f64) -> f32 {
     WIND_LOW + (WIND_HIGH - WIND_LOW) * up
 }
 
-/// Whether `sound` has a recording that decodes, for other modules' tests to check what they play
-/// will be heard
+/// Whether `sound` has a recording that decodes, or is made here, for other modules' tests to check
+/// what they play will be heard
 #[cfg(test)]
 pub fn recorded(sound: Sound) -> bool {
-    RECORDINGS.iter().any(|&(s, bytes, _)| s == sound && decode(bytes).is_some_and(|samples| !samples.is_empty()))
+    sound == Sound::Fanfare || MADE.iter().any(|&(s, _, _)| s == sound) || RECORDINGS.iter().any(|&(s, bytes, _)| s == sound && decode(bytes).is_some_and(|samples| !samples.is_empty()))
 }
+
+/// The bells that used to ring at dusk, as a gate stood, as an ember knell went off, a nova burst
+/// or a beacon pulsed, and as a quarry was marked, and the gain each played at. They're not in the
+/// game any more; they're kept only for the tests, to make sure what took their place is softer.
+#[cfg(test)]
+#[rustfmt::skip]
+static BELLS: &[(&str, &[u8], f32)] = &[
+    ("toll", include_bytes!("../assets/sounds/toll_1.ogg"), 1.17),
+    ("toll", include_bytes!("../assets/sounds/toll_2.ogg"), 1.16),
+    ("chime", include_bytes!("../assets/sounds/chime_1.ogg"), 0.45),
+    ("chime", include_bytes!("../assets/sounds/chime_2.ogg"), 0.80),
+];
 
 /// Every recording: what it's the sound of, the file, and how much louder or quieter to play it so
 /// all the sounds sit together. A sound with more than one is played as one of them at random.
@@ -861,10 +1117,6 @@ static RECORDINGS: &[(Sound, &[u8], f32)] = &[
     (Sound::Hex, include_bytes!("../assets/sounds/hex_2.ogg"), 0.74),
     (Sound::Shing, include_bytes!("../assets/sounds/shing_1.ogg"), 1.02),
     (Sound::Shing, include_bytes!("../assets/sounds/shing_2.ogg"), 0.94),
-    (Sound::Chime, include_bytes!("../assets/sounds/chime_1.ogg"), 0.45),
-    (Sound::Chime, include_bytes!("../assets/sounds/chime_2.ogg"), 0.80),
-    (Sound::Toll, include_bytes!("../assets/sounds/toll_1.ogg"), 1.17),
-    (Sound::Toll, include_bytes!("../assets/sounds/toll_2.ogg"), 1.16),
     (Sound::Burst, include_bytes!("../assets/sounds/burst_1.ogg"), 1.61),
     (Sound::Burst, include_bytes!("../assets/sounds/burst_2.ogg"), 1.54),
     (Sound::Burst, include_bytes!("../assets/sounds/burst_3.ogg"), 2.32),
@@ -1048,8 +1300,8 @@ mod tests {
         let mut all = vec![
             Swing, HeavySwing, Stab, Flick, Hit, Draw, Twang, ArrowHit, Burst, Equip, Crackle, Chest, Pickup, Eat, Bird, Roar, Rumble, Breath, Hurt, Fanfare, Splash, Quake,
             Whistle, Claw, Web, Creak, Crack, WhipCrack, Flap, Hiss, Growl, Howl, Bite, Rattle, Clang, Squelch, Skitter, Dodge, Pistol, Musket, Blunderbuss, Cannon, Shellburst, Release, Ratchet, Latch, Powder, Ram, Cock,
-            Ricochet, Beam, Toll, Summon, Hex, Snap, Volley, Harpoon, Taut, Brace, Reel, Net, Chain, Chitter, Wail, Croak, Screech, Snort, Whirr, Slam, Fuse, Zap, Thunder,
-            Gale, Buzz, Bubble, Billow, Shing, Chime, Rocket, Rush, Lasso, Squeeze, Boom, Slither, Sear, Swoop, Thorns, Coins, Wind, Water,
+            Ricochet, Beam, Horn, Hum, Glow, Pluck, Smoulder, Summon, Hex, Snap, Volley, Harpoon, Taut, Brace, Reel, Net, Chain, Chitter, Wail, Croak, Screech, Snort, Whirr, Slam, Fuse, Zap, Thunder,
+            Gale, Buzz, Bubble, Billow, Shing, Rocket, Rush, Lasso, Squeeze, Boom, Slither, Sear, Swoop, Thorns, Coins, Wind, Water,
             Chop, Mine, Dig, Timber, Place, DoorOpen, DoorClose, Bang, Splinter,
         ];
         all.extend((0..9).map(Cast));
@@ -1063,7 +1315,7 @@ mod tests {
         let library = decode_all(decoders());
         let count: usize = library.values().map(|v| v.len()).sum();
         println!("decoded {count} sounds on {} threads in {:?}", decoders(), start.elapsed());
-        assert_eq!(count, RECORDINGS.len() + PLUCKED.len(), "some sounds didn't decode");
+        assert_eq!(count, RECORDINGS.len() + PLUCKED.len() + MADE.len() * MADE_VERSIONS, "some sounds didn't decode");
         for sound in all_sounds() {
             let versions = library.get(&sound).unwrap_or_else(|| panic!("{sound:?} has no recording"));
             for clip in versions {
@@ -1166,26 +1418,199 @@ mod tests {
         for (sound, versions) in &library {
             let name = format!("{sound:?}").replace("Ground::", "").replace(['(', ')'], "_");
             for (k, clip) in versions.iter().enumerate() {
-                let data = (clip.len() * 4) as u32;
-                let mut bytes = Vec::with_capacity(44 + data as usize);
-                bytes.extend(b"RIFF");
-                bytes.extend((36 + data).to_le_bytes());
-                bytes.extend(b"WAVEfmt ");
-                bytes.extend(16u32.to_le_bytes());
-                // Floating point, mono
-                bytes.extend(3u16.to_le_bytes());
-                bytes.extend(1u16.to_le_bytes());
-                bytes.extend(RATE.to_le_bytes());
-                bytes.extend((RATE * 4).to_le_bytes());
-                bytes.extend(4u16.to_le_bytes());
-                bytes.extend(32u16.to_le_bytes());
-                bytes.extend(b"data");
-                bytes.extend(data.to_le_bytes());
-                for s in clip.iter() {
-                    bytes.extend(s.to_le_bytes());
-                }
-                std::fs::write(format!("{dir}/{}{}.wav", name.trim_end_matches('_'), k + 1), bytes).unwrap();
+                write_wave(&format!("{dir}/{}{}.wav", name.trim_end_matches('_'), k + 1), clip);
             }
+        }
+    }
+
+    /// `samples` written to a wave file, mono, floating point
+    fn write_wave(path: &str, samples: &[f32]) {
+        let data = (samples.len() * 4) as u32;
+        let mut bytes = Vec::with_capacity(44 + data as usize);
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + data).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        // Floating point, mono
+        bytes.extend(3u16.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(RATE.to_le_bytes());
+        bytes.extend((RATE * 4).to_le_bytes());
+        bytes.extend(4u16.to_le_bytes());
+        bytes.extend(32u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(data.to_le_bytes());
+        for s in samples {
+            bytes.extend(s.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// `clip` as heard played at `speed`: higher and quicker above 1, as Audio::play() does it
+    fn played(clip: &[f32], speed: f32) -> Vec<f32> {
+        let n = ((clip.len() - 1) as f32 / speed) as usize;
+        (0..n)
+            .map(|i| {
+                let x = i as f32 * speed;
+                let j = x as usize;
+                let f = x - j as f32;
+                clip[j] * (1.0 - f) + clip[(j + 1).min(clip.len() - 1)] * f
+            })
+            .collect()
+    }
+
+    /// How much of `clip`'s energy is up above 4 kHz, where a bell rings on and a shrill sound
+    /// hurts the ear, 0-1: what's left of it through a steep high-pass, two biquads, against all of
+    /// it
+    fn shrillness(clip: &[f32]) -> f32 {
+        let w = 2.0 * PI * 4000.0 / RATE as f32;
+        let alpha = w.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        let a0 = 1.0 + alpha;
+        let (b0, b1, b2) = ((1.0 + w.cos()) / 2.0 / a0, -(1.0 + w.cos()) / a0, (1.0 + w.cos()) / 2.0 / a0);
+        let (a1, a2) = (-2.0 * w.cos() / a0, (1.0 - alpha) / a0);
+        let mut stages = [[0.0f32; 4]; 2];
+        let (mut high, mut all) = (0.0f64, 0.0f64);
+        for &s in clip {
+            let mut x = s;
+            for [x1, x2, y1, y2] in stages.iter_mut() {
+                let y = b0 * x + b1 * *x1 + b2 * *x2 - a1 * *y1 - a2 * *y2;
+                (*x2, *x1, *y2, *y1) = (*x1, x, *y1, y);
+                x = y;
+            }
+            high += (x * x) as f64;
+            all += (s * s) as f64;
+        }
+        (high / all.max(1e-12)) as f32
+    }
+
+    /// The loudest `clip` gets over any 50 ms, root mean square
+    fn loudest(clip: &[f32]) -> f32 {
+        let window = RATE as usize / 20;
+        (0..clip.len().saturating_sub(window).max(1))
+            .step_by(RATE as usize / 200)
+            .map(|at| {
+                let part = &clip[at..(at + window).min(clip.len())];
+                (part.iter().map(|s| s * s).sum::<f32>() / part.len() as f32).sqrt()
+            })
+            .fold(0.0, f32::max)
+    }
+
+    fn peak(clip: &[f32]) -> f32 {
+        clip.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    /// How long `clip` takes to first come up to half its peak, in seconds: a bell struck is there
+    /// at once, a soft sound eases in
+    fn onset(clip: &[f32]) -> f32 {
+        let half = peak(clip) * 0.5;
+        clip.iter().position(|s| s.abs() >= half).unwrap_or(0) as f32 / RATE as f32
+    }
+
+    /// What each bell that's gone was, and what took its place: the moment, the bell, how loud and
+    /// how high it played, and the sound now, how loud and how high, as they're played in the game
+    #[rustfmt::skip]
+    const SOFTENED: &[(&str, &str, f32, f32, Sound, f32, f32)] = &[
+        ("dusk", "toll", 0.55, 0.85, Sound::Horn, 0.5, 0.85),
+        ("dawn", "toll", 0.35, 1.1, Sound::Horn, 0.3, 1.1),
+        ("gate", "toll", 1.0, 0.8, Sound::Hum, 0.8, 0.8),
+        ("portal", "toll", 1.0, 1.2, Sound::Hum, 0.8, 1.2),
+        ("knell", "toll", 1.0, 0.95, Sound::Smoulder, 0.9, 0.95),
+        ("knell_echo", "toll", 0.55, 2.1, Sound::Smoulder, 0.45, 2.1),
+        ("nova", "toll", 1.0, 0.7, Sound::Glow, 0.9, 0.7),
+        ("beacon", "toll", 0.9, 1.16, Sound::Glow, 0.7, 1.16),
+        ("mark", "chime", 1.0, 1.0, Sound::Pluck, 0.6, 1.0),
+        ("lantern", "chime", 0.5, 1.7, Sound::Pluck, 0.3, 1.7),
+        ("litany", "chime", 0.6, 1.5, Sound::Pluck, 0.4, 1.5),
+    ];
+
+    fn bells() -> HashMap<&'static str, Vec<Vec<f32>>> {
+        let mut bells: HashMap<&str, Vec<Vec<f32>>> = HashMap::new();
+        for &(name, bytes, gain) in BELLS {
+            let clip = finish(Sound::Burst, decode(bytes).expect("an old bell didn't decode"), gain);
+            bells.entry(name).or_default().push(clip.to_vec());
+        }
+        bells
+    }
+
+    /// Where a bell used to ring, what plays now is softer every way it can be: quieter at its
+    /// peak and over its loudest moment, with far less up where a bell rings and hurts the ear,
+    /// and easing in rather than struck. Every version of it, against the softest of the bells.
+    #[test]
+    fn what_took_the_bells_place_is_soft() {
+        let library = decode_all(1);
+        let bells = bells();
+        for &(moment, bell, bell_volume, bell_pitch, sound, volume, pitch) in SOFTENED {
+            let old: Vec<Vec<f32>> = bells[bell].iter().map(|clip| played(clip, bell_pitch).iter().map(|s| s * bell_volume).collect()).collect();
+            let least = |f: fn(&[f32]) -> f32| old.iter().map(|clip| f(clip)).fold(f32::MAX, f32::min);
+            let (old_peak, old_loudest, old_shrill, old_onset) = (least(peak), least(loudest), least(shrillness), least(onset));
+            for clip in &library[&sound] {
+                let new: Vec<f32> = played(clip, pitch).iter().map(|s| s * volume).collect();
+                let (new_peak, new_loudest, new_shrill, new_onset) = (peak(&new), loudest(&new), shrillness(&new), onset(&new));
+                println!(
+                    "{moment}: peak {old_peak:.3} -> {new_peak:.3}, loudest {old_loudest:.3} -> {new_loudest:.3}, above 4 kHz {:.2}% -> {:.4}%, half up in {:.1} -> {:.1} ms",
+                    old_shrill * 100.0, new_shrill * 100.0, old_onset * 1000.0, new_onset * 1000.0
+                );
+                assert!(new_peak < old_peak * 0.8, "{moment}: {sound:?} peaks at {new_peak}, the bell at {old_peak}");
+                assert!(new_loudest < old_loudest * 0.9, "{moment}: {sound:?} is as loud as the bell, {new_loudest} against {old_loudest}");
+                // The deep tolls had little up there to begin with, what was hard about them was
+                // being struck and ringing on, but the chimes were shrill
+                assert!(new_shrill < 0.001 && (old_shrill < 0.001 || new_shrill < old_shrill * 0.1), "{moment}: {sound:?} has {new_shrill} of itself above 4 kHz, the bell {old_shrill}");
+                assert!(new_onset >= 0.008 && new_onset > old_onset * 2.0, "{moment}: {sound:?} comes in in {new_onset} s, struck like a bell");
+            }
+        }
+    }
+
+    /// Nothing rings like a bell any more: every sound made here is low and soft, almost nothing of
+    /// it above 4 kHz, its versions a little different from each other, and none louder at its
+    /// peak than the plucked run
+    #[test]
+    fn made_sounds_are_low_and_soft() {
+        let library = decode_all(1);
+        let plucked = peak(&library[&Sound::Fanfare][0]);
+        for &(sound, _, _) in MADE {
+            let versions = &library[&sound];
+            assert_eq!(versions.len(), MADE_VERSIONS);
+            assert!(versions[0][..] != versions[1][..], "{sound:?}'s versions are all the same");
+            for clip in versions {
+                let shrill = shrillness(clip);
+                println!("{sound:?}: {:.2} s, peak {:.2}, above 4 kHz {:.4}%", clip.len() as f32 / RATE as f32, peak(clip), shrill * 100.0);
+                assert!(shrill < 0.001, "{sound:?} has {shrill} of itself above 4 kHz");
+                assert!(peak(clip) <= plucked, "{sound:?} is louder than the plucked run");
+            }
+        }
+    }
+
+    /// `INNERT_BELLS_DUMP=<folder> cargo test --release dump_bells -- --ignored` writes each bell
+    /// that's gone, and what took its place, as each is played in the game, to old_<moment>.wav and
+    /// new_<moment>.wav, to hear them side by side
+    #[test]
+    #[ignore]
+    fn dump_bells() {
+        let dir = std::env::var("INNERT_BELLS_DUMP").expect("INNERT_BELLS_DUMP names the folder to write to");
+        let library = decode_all(1);
+        let bells = bells();
+        for &(moment, bell, bell_volume, bell_pitch, sound, volume, pitch) in SOFTENED {
+            let old: Vec<f32> = played(&bells[bell][0], bell_pitch).iter().map(|s| s * bell_volume).collect();
+            let new: Vec<f32> = played(&library[&sound][0], pitch).iter().map(|s| s * volume).collect();
+            write_wave(&format!("{dir}/old_{moment}.wav"), &old);
+            write_wave(&format!("{dir}/new_{moment}.wav"), &new);
+        }
+    }
+
+    /// `cargo test --release survey_sounds -- --ignored --nocapture` lists every sound by how much
+    /// of it is up above 4 kHz, with its peak, its loudest moment and how quickly it comes in, to
+    /// find any that's harsh, loud or piercing
+    #[test]
+    #[ignore]
+    fn survey_sounds() {
+        let library = decode_all(decoders());
+        let mut rows: Vec<(String, f32, f32, f32, f32)> = library
+            .iter()
+            .flat_map(|(sound, versions)| versions.iter().enumerate().map(move |(k, clip)| (format!("{sound:?} {}", k + 1), shrillness(clip), peak(clip), loudest(clip), onset(clip))))
+            .collect();
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (name, shrill, peak, loudest, onset) in rows {
+            println!("{name:<28} above 4 kHz {:5.1}%  peak {peak:.2}  loudest {loudest:.3}  half up in {:.1} ms", shrill * 100.0, onset * 1000.0);
         }
     }
 }

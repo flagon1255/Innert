@@ -4240,7 +4240,7 @@ impl App {
         if self.fixed_sun { daynight::DayNight::fixed_sky(self.sun_azimuth as f64, self.sun_elevation as f64) } else { self.cycle.sky() }
     }
 
-    /// The day's turned to `part`: the dusk's warned of with a bell, as the monsters will come
+    /// The day's turned to `part`: the dusk's warned of with a low horn, as the monsters will come
     /// once it's dark, see raids.rs
     fn day_turned(&mut self, part: daynight::Part) {
         let message = match part {
@@ -4253,7 +4253,7 @@ impl App {
         if matches!(part, daynight::Part::Dusk | daynight::Part::Dawn) {
             let view = self.view();
             if let Some(sound) = &mut self.audio {
-                sound.play(audio::Cue::here(audio::Sound::Toll, if part == daynight::Part::Dusk { 0.55 } else { 0.35 }).pitched(if part == daynight::Part::Dusk { 0.85 } else { 1.1 }), &view);
+                sound.play(audio::Cue::here(audio::Sound::Horn, if part == daynight::Part::Dusk { 0.5 } else { 0.3 }).pitched(if part == daynight::Part::Dusk { 0.85 } else { 1.1 }), &view);
             }
         }
         if let Some(capture) = &self.capture {
