@@ -2039,6 +2039,13 @@ impl App {
                         let far = Vector3::new((at[0] + 3) as f64, (at[1] + 5) as f64, at[2] as f64 + 0.8) * BLOCK as f64 - origin;
                         self.look_from(inside, far);
                     }
+                    // Up under its roof, looking down at the whole floor, for where the sun falls
+                    // in through the windows
+                    "floor" => {
+                        let over = Vector3::new(at[0] as f64 + 3.0, at[1] as f64 + 1.2, at[2] as f64 + 4.6) * BLOCK as f64 - origin;
+                        let down = Vector3::new(at[0] as f64 + 3.0, at[1] as f64 + 3.2, at[2] as f64 + 0.5) * BLOCK as f64 - origin;
+                        self.look_from(over, down);
+                    }
                     "side" => {
                         let middle = Vector3::new((at[0] + 3) as f64, (at[1] + 3) as f64, at[2] as f64) * BLOCK as f64 - origin;
                         self.look_from(middle + Vector3::new(-7.0 * vpm, -6.0 * vpm, 3.5 * vpm), middle + Vector3::new(0.0, 0.0, 1.5 * vpm));
