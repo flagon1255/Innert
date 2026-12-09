@@ -556,7 +556,7 @@ const MONSTER_LOST: f64 = 6.0;
 fn sees(a: &Animal, feet: Vector3<f64>, world: &World) -> bool {
     let vpm = world.voxels_per_meter as f64;
     // From where its middle is standing, not sunk under the sand or the water
-    let from = a.position + Vector3::new(0.0, 0.0, a.look.body().0 * vpm);
+    let from = a.position + Vector3::new(0.0, 0.0, a.body().0 * vpm);
     [1.6, 0.9].into_iter().any(|up| {
         let to = feet + Vector3::new(0.0, 0.0, up * vpm);
         let steps = ((to - from).norm() / (0.25 * vpm)).ceil() as usize;

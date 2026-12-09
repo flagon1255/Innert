@@ -6961,6 +6961,11 @@ impl App {
                 let violet = (1.0 - (leaving * 2.0 - 1.0).abs()) * 140.0;
                 painter.rect_filled(ctx.screen_rect(), 0.0, Color32::from_rgba_unmultiplied(150, 110, 255, violet as u8));
                 painter.rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha((leaving * leaving * 255.0) as u8));
+                // And the loading screen of the realm gone to coming up as it darkens, there the
+                // moment it's dark, see session.rs
+                if let Some(board) = &mut self.session.leaving_board {
+                    board.paint(&ctx, leaving * leaving, !self.focused);
+                }
             }
 
             // A new character being made, before the game they're for, see character\creator.rs

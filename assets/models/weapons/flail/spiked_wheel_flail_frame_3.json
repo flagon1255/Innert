@@ -1,0 +1,42 @@
+{
+  "what": "Flail, blade: Spiked Wheel, frame 3 of 3",
+  "voxels_per_meter": 192.0,
+  "size": [
+    44,
+    15,
+    42
+  ],
+  "pivot": [
+    21.903999999999996,
+    7.4399999999999995,
+    4.142820751975317
+  ],
+  "anchor": null,
+  "origin": [
+    -22,
+    -7,
+    -4
+  ],
+  "points": {
+    "grip": [
+      0.0,
+      0.0,
+      0.1736
+    ],
+    "lash_root": [
+      0.0,
+      0.0,
+      0.4826
+    ],
+    "tip": [
+      0.0,
+      0.0,
+      0.8575999999999999
+    ]
+  },
+  "note": "One part of a weapon. The scene's middle is the weapon's foot or pommel, as the part sits on its family's reference weapon; on any weapon it's drawn as it is here from where the code puts the part. The points are the code's, and stay as they are whatever the part's shape.",
+  "written": [
+    12108,
+    "7506cc45f288b1f3"
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "what": "Flail, core: Quakeheart, frame 2 of 3",
+  "voxels_per_meter": 192.0,
+  "size": [
+    11,
+    11,
+    11
+  ],
+  "pivot": [
+    5.376,
+    5.376,
+    -75.0
+  ],
+  "anchor": null,
+  "origin": [
+    -5,
+    -5,
+    75
+  ],
+  "points": {
+    "grip": [
+      0.0,
+      0.0,
+      0.1736
+    ],
+    "lash_root": [
+      0.0,
+      0.0,
+      0.4826
+    ],
+    "tip": [
+      0.0,
+      0.0,
+      0.8526
+    ]
+  },
+  "note": "One part of a weapon. The scene's middle is the weapon's foot or pommel, as the part sits on its family's reference weapon; on any weapon it's drawn as it is here from where the code puts the part. The points are the code's, and stay as they are whatever the part's shape.",
+  "written": [
+    3860,
+    "6654b04e60a3e730"
+  ]
+}

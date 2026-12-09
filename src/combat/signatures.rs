@@ -630,6 +630,36 @@ pub(super) fn thrown(from: Vector3<f64>, to: Vector3<f64>, time: f64, gravity: f
     (to - from - g * 0.5 * time * time) / time
 }
 
+/// Where to throw something from, of `froms`, how fast, so it gets to `to`, falling `gravity` as
+/// fast as things do, and how long it takes: from the first that has a clear way there in `time`
+/// seconds as thrown() has it, or else lobbed higher and taking longer till one does. Cast down off
+/// a ledge, a weapon's tip is low, hardly over the ground it's stood on, and what was thrown from
+/// it struck the ground at the player's feet, short of where it was aimed.
+pub(super) fn thrown_clear(world: &World, froms: &[Vector3<f64>], to: Vector3<f64>, time: f64, gravity: f64, vpm: f64) -> (Vector3<f64>, Vector3<f64>, f64) {
+    let g = Vector3::new(0.0, 0.0, -9.8 * gravity * vpm);
+    let mut time = time;
+    for _ in 0..10 {
+        for &from in froms {
+            let velocity = thrown(from, to, time, gravity, vpm);
+            let at = |t: f64| from + velocity * t + g * 0.5 * t * t;
+            // Along the way in short steps, but for the last of it, coming down onto the ground
+            // there
+            let steps = 32;
+            let last = (1.0 - 0.6 * vpm / (to - from).norm().max(vpm)).clamp(0.4, 1.0);
+            let blocked = (0..steps).any(|k| {
+                let (a, b) = (k as f64 / steps as f64 * last, (k + 1) as f64 / steps as f64 * last);
+                solid_along(world, at(a * time), at(b * time)).is_some()
+            });
+            if !blocked {
+                return (from, velocity, time);
+            }
+        }
+        time *= 1.25;
+    }
+    let from = froms[0];
+    (from, thrown(from, to, time, gravity, vpm), time)
+}
+
 /// How fast to lob something from `from` so it comes down on `to`, falling `gravity` as fast as
 /// things do: rising a little first, over the hand or over `to` if that's higher, so it clears a
 /// ledge it's thrown down off rather than diving into its lip

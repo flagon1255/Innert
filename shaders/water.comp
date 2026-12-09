@@ -31,6 +31,14 @@ const float FALL_REACH = 1.5;
 const float LEDGE = 0.25;
 // The least flow over a ledge, in square meters a second per meter of ledge, that makes a fall
 const float LEAST_FALL = 0.015;
+// A river's pool that's never flowed churns white nearing the lip of its fall, see surface(): how
+// far back from the lip it's looked for, in meters, and how fast the water's going k meters back
+// from it, RAPID_SPEED / (k + RAPID_NEAR) meters a second where it lies RAPID_DEPTH meters deep on
+// the lip, as the flowing water has it. Has to match src\water.rs.
+const float RAPID_LOOK = 0.7;
+const float RAPID_SPEED = 1.7;
+const float RAPID_NEAR = 0.27;
+const float RAPID_DEPTH = 0.4;
 // How fast falling water spreads out, in meters a second, so it gets thicker as it falls
 const float FALL_SPREAD = 0.9;
 // Falling water is at least this thick, in meters, however little goes over
@@ -81,11 +89,11 @@ layout(set = 0, binding = 5) readonly buffer Springs {
     vec4 springs[];
 };
 // Where worldgen laid the top of the water in each column: the sea, the lakes and the rivers'
-// pools, as the still water further off keeps them, see depth(). A byte for each column, four side
+// pools, as the still water further off keeps them, see depth(). 16 bits for each column, two side
 // by side in each texel, the first lowest: 0 where it laid none, LAID_SEA as high as the sea, and
-// otherwise how many voxels over the ground. See src\water.rs rest_byte().
+// otherwise how many voxels over the ground. See src\water.rs rest_laid().
 layout(set = 0, binding = 6, r32ui) readonly uniform uimage2D restImage;
-const uint LAID_SEA = 255;
+const uint LAID_SEA = 0xffff;
 
 // How many seconds the water takes to settle most of the way back to where worldgen laid it, see
 // depth(): slow enough that waves still roll and splashes still spread, but too quick for what
@@ -195,7 +203,7 @@ void depth(ivec2 c, ivec2 size) {
     // ends, and left behind once the camera's gone on.
     float ground = imageLoad(groundImage, here).r;
     float sea = pc.params.y;
-    uint laid = (imageLoad(restImage, ivec2(here.x >> 2, here.y)).r >> (8 * (here.x & 3))) & 0xff;
+    uint laid = (imageLoad(restImage, ivec2(here.x >> 1, here.y)).r >> (16 * (here.x & 1))) & 0xffff;
     bool held = laid > 0 && (laid != LAID_SEA || sea > 0);
     float rest = laid == LAID_SEA ? sea - ground : float(laid);
 
@@ -360,6 +368,40 @@ void surface(ivec2 c, ivec2 size, ivec2 g, bool near_water, bool tiled) {
     // Fast water churns white: from about two meters a second
     float speed = (f.x + f.y + f.z + f.w) / max(d, 1) / pc.params.z;
     float foam = smoothstep(2.0, 5.0, speed);
+    // Water that's never flowed, as worldgen laid it further off than the area kept flowing, isn't
+    // going anywhere, though a river's pool speeds up and churns white nearing the lip of its fall:
+    // how fast it would be going, by how near the lip is ahead of it, as the flowing water has it
+    // once it's flowed a while, so the rapids are there before the camera comes near. See
+    // still_rapid() in src\water.rs.
+    if (!flowing(c) && d > MIN_DEPTH && near_water) {
+        float vpm = pc.params.z;
+        int ahead = int(ceil(RAPID_LOOK * vpm));
+        for (int i = 0; i < 4; i++) {
+            ivec2 dir = DIRS[i];
+            for (int n = 0; n <= ahead; n++) {
+                ivec2 lip = c + dir * n;
+                ivec2 past = lip + dir;
+                if (!inside(past, size))
+                break;
+                ivec2 lip_at = at(lip);
+                float lip_ground = imageLoad(groundImage, lip_at).r;
+                float lip_depth = imageLoad(depthImage, lip_at).r;
+                // Out of the pool, onto the bank or down a step in its bed
+                if (lip_depth <= MIN_DEPTH || abs(lip_ground - ground) >= LEDGE * vpm)
+                break;
+                ivec2 past_at = at(past);
+                float past_ground = imageLoad(groundImage, past_at).r;
+                if (ledge(lip_ground, past_ground)) {
+                    if (stillOver(lip_ground, lip_depth, past_ground + imageLoad(depthImage, past_at).r) >= LEAST_FALL * vpm * vpm) {
+                        float k = float(n + 1) / vpm;
+                        float rapid = RAPID_SPEED * sqrt(clamp(lip_depth / vpm / RAPID_DEPTH, 0.5, 1.5)) / (k + RAPID_NEAR);
+                        foam = max(foam, smoothstep(2.0, 5.0, rapid));
+                    }
+                    break;
+                }
+            }
+        }
+    }
 
     // Water pouring off a ledge falls as a thick band: it leaves the ledge as fast as it was flowing,
     // so it arcs out from it, and it flares out as it falls. Its outer edge leaves the ledge at the

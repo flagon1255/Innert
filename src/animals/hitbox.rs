@@ -1268,6 +1268,100 @@ mod tests {
         }
     }
 
+    /// Every demi-boss, grown a third to a half past its kind, is struck through any of what's
+    /// drawn of it as big as it's drawn, placed as the instance it's drawn by has it, and on the
+    /// head where it's the head a shot comes to first, from all round, going about and fighting.
+    /// A shot just over the head its kind would have, through the middle of its own grown head,
+    /// strikes it there, and one just over its own grown head misses.
+    #[test]
+    fn demi_bosses_are_struck_where_they_are_drawn_as_big_as_they_are() {
+        let vpm = 16u32;
+        let v = vpm as f64;
+        let world = open_ground(40, vpm);
+        let dry = |_: f64, _: f64| f64::NEG_INFINITY;
+        let feet = V::new(20.0, 20.0, 4.0) * v;
+        let (mut checked, mut over_kinds) = (0, 0);
+        for (kind, demi) in crate::demis::KINDS.iter().enumerate() {
+            let look = demi.look;
+            assert!(framed(look) && demi.grown >= 1.2, "{look:?}");
+            let baked = crate::baked::baked(look);
+            let (heads, held) = if baked { (crate::baked::head_bones(look), crate::baked::held_bones(look)) } else { (&[][..], &[][..]) };
+            let is_held = |p: &Part| held.contains(&p.bone) || (p.split != 0 && held.contains(&p.split));
+            let mut table = [[0usize; 3]; 2];
+            let mut pack = crate::animals::spawn_pack(&world, &dry, &[look], feet + V::new(0.0, 9.0, 0.0) * v, 0.0, 21);
+            let mut a = pack.pop().expect("one of it");
+            a.demi = Some(kind as u8);
+            if let Some(b) = a.boss.as_mut() {
+                b.demi = true;
+                b.provoke();
+                b.dig_out();
+            }
+            assert!((a.grown() - demi.grown).abs() < 1e-9);
+            for f in 0..240 {
+                a.update(&world, &dry, Some(feet), 1.0 / 30.0);
+                if f % 60 != 59 {
+                    continue;
+                }
+                // As it's drawn: where the instance puts it and how big, and the frame it shows
+                let (frame, ..) = a.placement(vpm);
+                let (position, rotation, scale) = a.instance(vpm).placed();
+                let res = look.resolution();
+                let k = scale * res;
+                assert!(k > v * demi.grown * 0.97, "{look:?} drawn {:.2}× its kind", k / v);
+                let parts: Vec<Part> = frame_parts(look, frame).iter().map(|p| p.thickened(res)).collect();
+                let back = rotation.inverse();
+                let truth = |from: V, to: V| -> Option<bool> {
+                    let length = (to - from).norm();
+                    let mut d = 0.0;
+                    while d < length {
+                        let q = back * (from + (to - from) * (d / length) - position) / k;
+                        let p = [q.x, q.y, q.z];
+                        for (n, part) in parts.iter().enumerate() {
+                            if part.material != AIR && !is_held(part) && part.contains(p) && !parts[..n].iter().any(|c| c.material == AIR && c.contains(p)) {
+                                return Some(heads.contains(&part.bone));
+                            }
+                        }
+                        d += 0.25;
+                    }
+                    None
+                };
+                let points: Vec<V> = solid(&parts, 0.04, is_held).into_iter().step_by(13).map(|p| position + rotation * p * k).collect();
+                shots_round(&a, v, &points, &truth, &mut table);
+                // Across its own head, just over where the head of its kind would be, and just
+                // over its own: the shapes of its head, as they're drawn, in the world
+                if !heads.is_empty() {
+                    let head: Vec<V> = solid(&parts, 0.03, |p| !heads.contains(&p.bone) || is_held(p)).into_iter().map(|p| position + rotation * p * k).collect();
+                    let top = head.iter().map(|p| p.z).fold(f64::MIN, f64::max);
+                    let middle = head.iter().sum::<V>() / head.len() as f64;
+                    let kinds_top = position.z + (top - position.z) / demi.grown;
+                    let sideways = rotation * V::y() * 6.0 * v;
+                    let at = V::new(middle.x, middle.y, (kinds_top + 0.05 * v).max(middle.z));
+                    assert!(at.z > kinds_top, "{look:?}");
+                    if truth(at - sideways, at + sideways) == Some(true) {
+                        let struck = a.struck_along(at - sideways, at + sideways, 0.0, v);
+                        assert_eq!(struck.map(|s| s.1), Some(true), "{look:?}: a shot across its grown head, over its kind's");
+                        over_kinds += 1;
+                    }
+                    let over = V::new(middle.x, middle.y, top + 0.3 * demi.grown * v);
+                    if truth(over - sideways, over + sideways).is_none() {
+                        assert!(a.struck_along(over - sideways, over + sideways, 0.0, v).is_none(), "{look:?}: a shot over its grown head");
+                    }
+                }
+            }
+            let [body, head] = table;
+            println!("{look:?} grown {:.2}: seen first its body {body:?} (struck as nothing, its body, its head), its head {head:?}", demi.grown);
+            let (shots, missed) = (body.iter().sum::<usize>() + head.iter().sum::<usize>(), body[0] + head[0]);
+            assert!(shots > 200 && missed * 100 <= shots, "{look:?}: {missed} of {shots} shots through it missed");
+            if !heads.is_empty() {
+                assert!(body[2] * 100 <= body.iter().sum::<usize>() * 3, "{look:?}: {} of {} shots at its body taken as at its head", body[2], body.iter().sum::<usize>());
+                assert!(head[2] * 100 >= head.iter().sum::<usize>() * 95, "{look:?}: only {} of {} shots at its head taken as at its head", head[2], head.iter().sum::<usize>());
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, crate::demis::KINDS.len());
+        assert!(over_kinds >= 12, "{over_kinds} shots across a grown head over its kind's");
+    }
+
     /// A piece of a creature drawn in jointed pieces of its own, as it's drawn: its model, where it
     /// is, turned how and at what scale, in voxels, and what of it it is, BODY, HEAD or WING
     type Piece = (&'static Model, V, UnitQuaternion<f64>, f64, usize);

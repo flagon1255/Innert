@@ -1228,11 +1228,15 @@ impl Combat {
             }
             // A beacon drifting down onto the ring shown as it was aimed
             Power::Beacon => {
-                let from = self.held_point(weapon, view, false);
+                let tip = self.held_point(weapon, view, false);
                 let aim = self.power_spot(arena, weapon).unwrap_or(target);
-                let time = ((aim - from).norm() / (18.0 * vpm)).max(0.35);
+                // From the tip, or cast down off a ledge, with the tip low over it, from in front of
+                // the eye, which sees where it was aimed, so it clears the lip rather than striking
+                // the ground underfoot
+                let before_eye = view.eye + view.rotation * Vector3::new(0.15, 0.7, -0.05) * vpm;
+                let (from, velocity, time) = thrown_clear(arena.world, &[tip, before_eye], aim, ((aim - tip).norm() / (18.0 * vpm)).max(0.35), 0.3, vpm);
                 self.keep_power_ring(weapon, aim, time + BEACON_TOLLS * BEACON_TOLL);
-                self.launch(&profile, None, Form::Bolt, from, thrown(from, aim, time, 0.3, vpm), base * 1.4, 0.3);
+                self.launch(&profile, None, Form::Bolt, from, velocity, base * 1.4, 0.3);
                 set(self, Shape::Beacon, f64::INFINITY, 1.0);
                 self.cues.push(Cue::here(Sound::Summon, 0.9).pitched(0.9));
                 self.flashes.push(Flash { position: from, color: light, reach: 7.0, life: 0.3, lifetime: 0.3 });

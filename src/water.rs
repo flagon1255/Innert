@@ -106,31 +106,36 @@ pub struct WaterImages {
 }
 
 /// Where worldgen laid the top of the water in a column whose ground and water are as high as
-/// `ground` and `surface`, as shaders\water.comp keeps it: a byte, 0 where it's dry, otherwise how
-/// many voxels over the ground, LAID_SEA for as high as the sea for water deeper than a byte goes,
-/// as only the sea is. Four columns go over in a word, the first in its lowest byte.
-pub fn rest_byte(ground: f32, surface: f32) -> u8 {
-    if surface - ground < 0.5 { 0 } else { (surface - ground).round().min(LAID_SEA as f32) as u8 }
+/// `ground` and `surface`, as shaders\water.comp keeps it: 0 where it's dry, otherwise how many
+/// voxels over the ground, LAID_SEA for as high as the sea for water deeper than 16 bits go. Two
+/// columns go over in a word, the first in its low half. It was a byte, four to a word, and a lake
+/// or a pool deeper than 255 voxels, 15.9 m, was taken for the sea and held to its level.
+pub fn rest_laid(ground: f32, surface: f32) -> Laid {
+    if surface - ground < 0.5 { 0 } else { (surface - ground).round().min(LAID_SEA as f32) as Laid }
 }
 
-/// See rest_byte()
-const LAID_SEA: u8 = 255;
+/// How rest_laid() keeps where the water was laid in each column, and how many go in a word
+pub type Laid = u16;
+pub const LAID_PER_WORD: u32 = 2;
 
-/// The byte rest_byte() says for the water laid over `old` ground, now the ground's `new`, as when
-/// a hole's been blown in it: just as high, unless it's the sea's or the ground's come up over it
-fn rest_moved(byte: u8, old: f32, new: f32) -> u8 {
-    match byte {
-        0 | LAID_SEA => byte,
+/// See rest_laid()
+const LAID_SEA: Laid = Laid::MAX;
+
+/// What rest_laid() says for the water laid over `old` ground, now the ground's `new`, as when a
+/// hole's been blown in it: just as high, unless it's the sea's or the ground's come up over it
+fn rest_moved(laid: Laid, old: f32, new: f32) -> Laid {
+    match laid {
+        0 | LAID_SEA => laid,
         _ => {
-            let over = (old + byte as f32 - new).round();
-            if over < 1.0 { 0 } else { over.min((LAID_SEA - 1) as f32) as u8 }
+            let over = (old + laid as f32 - new).round();
+            if over < 1.0 { 0 } else { over.min((LAID_SEA - 1) as f32) as Laid }
         }
     }
 }
 
-/// Four bytes to a word, the first lowest
-fn pack(bytes: &[u8]) -> u32 {
-    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+/// LAID_PER_WORD of where the water was laid to a word, the first lowest
+pub fn pack(laid: &[Laid]) -> u32 {
+    laid.iter().take(LAID_PER_WORD as usize).enumerate().fold(0, |word, (k, &l)| word | (l as u32) << (Laid::BITS * k as u32))
 }
 
 /// What take_ground() gives to go over to the GPU for each part of the room the ground changed
@@ -174,8 +179,8 @@ pub struct Water {
     // The CPU's copy, one value per column, kept as the images keep them
     ground: Vec<f32>,
     depth: Vec<f32>,
-    /// Where the water was laid, see rest_byte(), for when the ground changes under it
-    rest: Vec<u8>,
+    /// Where the water was laid, see rest_laid(), for when the ground changes under it
+    rest: Vec<Laid>,
     // The depths get copied into this, and read once the GPU is done with it. Only the water
     // around the camera flows, so only the columns it's flowed in since the last time come back:
     // `dirty`, from x and y to x and y counted from the world's first column, and `readback_rects`
@@ -372,9 +377,10 @@ impl Water {
             .into_iter()
             .map(|(at, _, extent)| {
                 let mut ground = Vec::with_capacity(extent[0] as usize * extent[1] as usize);
-                // Whole words of where the water was laid, four columns to each
-                let (x0, x1) = (at[0] / 4 * 4, (at[0] + extent[0]).div_ceil(4) * 4);
-                let mut rest = Vec::with_capacity((x1 - x0) as usize / 4 * extent[1] as usize);
+                // Whole words of where the water was laid, LAID_PER_WORD columns to each
+                let per = LAID_PER_WORD;
+                let (x0, x1) = (at[0] / per * per, (at[0] + extent[0]).div_ceil(per) * per);
+                let mut rest = Vec::with_capacity(((x1 - x0) / per) as usize * extent[1] as usize);
                 for y in 0..extent[1] as usize {
                     let start = at[0] as usize + (at[1] as usize + y) * width;
                     let row = &map.ground[start..start + extent[0] as usize];
@@ -385,9 +391,9 @@ impl Water {
                     }
                     ground.extend(row.iter().map(|g| g.to_bits()));
                     let line = (at[1] as usize + y) * width;
-                    rest.extend(self.rest[line + x0 as usize..line + x1 as usize].chunks(4).map(pack));
+                    rest.extend(self.rest[line + x0 as usize..line + x1 as usize].chunks(per as usize).map(pack));
                 }
-                GroundPiece { at, extent, ground, rest_at: [x0 / 4, at[1]], rest_extent: [(x1 - x0) / 4, extent[1]], rest }
+                GroundPiece { at, extent, ground, rest_at: [x0 / per, at[1]], rest_extent: [(x1 - x0) / per, extent[1]], rest }
             })
             .collect()
     }
@@ -412,8 +418,8 @@ impl Water {
             Some(m) => m.surface.iter().zip(&m.ground).map(|(&s, &g)| (s - g).max(0.0)).collect(),
             None => vec![0.0; columns],
         };
-        let rest: Vec<u8> = match map {
-            Some(m) => m.surface.iter().zip(&m.ground).map(|(&s, &g)| rest_byte(g, s)).collect(),
+        let rest: Vec<Laid> = match map {
+            Some(m) => m.surface.iter().zip(&m.ground).map(|(&s, &g)| rest_laid(g, s)).collect(),
             None => vec![0; columns],
         };
 
@@ -438,8 +444,8 @@ impl Water {
             columns as u64,
         )
         .unwrap();
-        // Where worldgen laid the water, a byte a column, four to a word, see rest_byte()
-        let rest_image = image([room[0].div_ceil(4), room[1]], Format::R32_UINT);
+        // Where worldgen laid the water, LAID_PER_WORD columns to a word, see rest_laid()
+        let rest_image = image([room[0].div_ceil(LAID_PER_WORD), room[1]], Format::R32_UINT);
         let view = |image: &Arc<Image>| ImageView::new_default(image.clone()).unwrap();
         let (ground_view, depth_view, flux_view, surface_view, blocks_view, rest_view) =
             (view(&ground_image), view(&depth_image), view(&flux_image), view(&surface_image), view(&blocks_image), view(&rest_image));
@@ -478,12 +484,13 @@ impl Water {
         // Waited for on a fence: a future dropped unfinished waits for the whole queue to go idle,
         // holding it the while, so frames being drawn meanwhile couldn't be sent
         builder.build().unwrap().execute(queue.clone()).unwrap().then_signal_fence_and_flush().unwrap().wait(None).unwrap();
-        // Where the water was laid, four columns to a word, the room being a whole number of strips
-        // across
-        if map.is_some() && width % 4 == 0 {
-            send_rect(memory_allocator, command_buffer_allocator, queue, &rest_image, [0, 0], [room[0] / 4, room[1]], width / 4, |piece, first| {
-                for (word, bytes) in piece.iter_mut().zip(rest[first * 4..].chunks(4)) {
-                    *word = pack(bytes);
+        // Where the water was laid, LAID_PER_WORD columns to a word, the room being a whole number
+        // of strips across
+        let per = LAID_PER_WORD as usize;
+        if map.is_some() && width % per == 0 {
+            send_rect(memory_allocator, command_buffer_allocator, queue, &rest_image, [0, 0], [room[0] / LAID_PER_WORD, room[1]], width / per, |piece, first| {
+                for (word, laid) in piece.iter_mut().zip(rest[first * per..].chunks(per)) {
+                    *word = pack(laid);
                 }
             });
         }
@@ -729,7 +736,7 @@ impl Water {
                     let (g, s) = (ground.get(i).copied().unwrap_or(0.0), surface.get(i).copied().unwrap_or(0.0));
                     self.ground[row + at + k] = g;
                     self.depth[row + at + k] = (s - g).max(0.0);
-                    self.rest[row + at + k] = rest_byte(g, s);
+                    self.rest[row + at + k] = rest_laid(g, s);
                     if let Some(laid) = &mut self.laid {
                         laid[row + at + k] = if s - g > 0.05 { s } else { f32::NAN };
                     }
@@ -749,12 +756,12 @@ impl Water {
     pub fn bytes(&self) -> u64 {
         let columns = self.room[0] as u64 * self.room[1] as u64;
         let blocks = self.room[0].div_ceil(BLOCK) as u64 * self.room[1].div_ceil(BLOCK) as u64;
-        columns * (4 + 4 + 8 + 8 + 1) + blocks * 4
+        columns * (4 + 4 + 8 + 8 + size_of::<Laid>() as u64) + blocks * 4
     }
 
     /// How much it keeps on the CPU: the ground, depths and where the water was laid
     pub fn cpu_bytes(&self) -> u64 {
-        ((self.ground.capacity() + self.depth.capacity()) * 4 + self.rest.capacity()) as u64
+        ((self.ground.capacity() + self.depth.capacity()) * 4 + self.rest.capacity() * size_of::<Laid>()) as u64
     }
 
     fn index(&self, x: f64, y: f64) -> Option<usize> {
@@ -1001,8 +1008,8 @@ mod tests {
         springs: Vec<[f32; 4]>,
         /// The sea's level, 0 for none
         sea: f32,
-        /// Where the water was laid, see rest_byte()
-        rest: Vec<u8>,
+        /// Where the water was laid, see rest_laid()
+        rest: Vec<Laid>,
         /// Whether it's held to there, as it wasn't before
         held: bool,
     }
@@ -1013,7 +1020,7 @@ mod tests {
     impl Sim {
         fn new(size: [usize; 2], vpm: f32, ground: Vec<f32>, surface: &[f32], sea: f32) -> Self {
             let depth = surface.iter().zip(&ground).map(|(&s, &g)| (s - g).max(0.0)).collect();
-            let rest = surface.iter().zip(&ground).map(|(&s, &g)| rest_byte(g, s)).collect();
+            let rest = surface.iter().zip(&ground).map(|(&s, &g)| rest_laid(g, s)).collect();
             Sim { size, vpm, ground, depth, flux: vec![[0.0; 4]; size[0] * size[1]], springs: Vec::new(), sea, rest, held: true }
         }
         /// The ground at `c` changed to `ground`, as when a hole's blown in it, see take_ground():
@@ -1030,7 +1037,7 @@ mod tests {
                     let i = self.i([x, y]);
                     let s = surface([x, y]);
                     self.depth[i] = (s - self.ground[i]).max(0.0);
-                    self.rest[i] = rest_byte(self.ground[i], s);
+                    self.rest[i] = rest_laid(self.ground[i], s);
                     self.flux[i] = [0.0; 4];
                 }
             }
@@ -1267,6 +1274,84 @@ mod tests {
         assert_eq!(still_over(200.0, 0.04, 100.0, vpm), 0.0);
     }
 
+    /// Has to match RAPID_LOOK, RAPID_SPEED, RAPID_NEAR and RAPID_DEPTH in shaders\water.comp
+    const RAPID_LOOK: f32 = 0.7;
+    const RAPID_SPEED: f32 = 1.7;
+    const RAPID_NEAR: f32 = 0.27;
+    const RAPID_DEPTH: f32 = 0.4;
+
+    /// The churn in surface() in shaders\water.comp, how white water going `speed` meters a second
+    /// is
+    fn churn(speed: f32) -> f32 {
+        let t = ((speed - 2.0) / 3.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// How fast water that's never flowed would be going `n` columns back from the lip of a fall,
+    /// lying `lip_depth` deep on the lip, at `vpm` voxels a meter, in meters a second, as
+    /// shaders\water.comp has it for the churn: as the flowing water speeds up towards the lip
+    fn still_rapid(n: i64, lip_depth: f32, vpm: f32) -> f32 {
+        let k = (n + 1) as f32 / vpm;
+        RAPID_SPEED * (lip_depth / vpm / RAPID_DEPTH).clamp(0.5, 1.5).sqrt() / (k + RAPID_NEAR)
+    }
+
+    /// A river's upper pool laid by worldgen, never flowed, churns white as it nears the lip of its
+    /// fall about as the flowing water does once it's flowed a while, speeding up towards it, and
+    /// is still further back. Before, water that had never flowed was clear right up to the lip.
+    #[test]
+    fn rapids_churn_in_water_that_has_never_flowed() {
+        let flowed = churn_profile(80, 3.5);
+        let vpm = 16.0;
+        assert!((RAPID_LOOK * vpm).ceil() as i64 >= 10);
+        let mut white = 0;
+        for &(x, depth, laid, speed) in &flowed {
+            let n = 79 - x;
+            let still = churn(still_rapid(n, laid, vpm));
+            let once = churn(speed);
+            println!("{n:3} columns back: flowed {speed:.2} m/s, {depth:.1} deep, churning {once:.2}; never flowed {still:.2}");
+            assert!((still - once).abs() < 0.3, "{n} columns back from the lip: never flowed {still:.2}, flowed {once:.2}");
+            white += (still > 0.3) as usize;
+            if n > (RAPID_LOOK * vpm) as i64 {
+                assert!(once < 0.05 && still < 0.05);
+            }
+        }
+        assert!(white >= 3 && churn(still_rapid(0, 6.4, vpm)) > 0.8, "{white}");
+    }
+
+    /// How fast the water goes along a river channel 10 columns wide at 16 voxels a meter, a pool
+    /// laid 40 cm deep over a lip at column `lip` and a fall `drop` meters into the pool below, once
+    /// it's flowed 30 s, a river pouring in from upstream: each column back from the lip, from 30
+    /// back, with how deep it is, how deep it was laid, in voxels, and how fast it's going in meters
+    /// a second
+    fn churn_profile(lip: i64, drop: f32) -> Vec<(i64, f32, f32, f32)> {
+        let vpm = 16.0;
+        let (w, h) = (160i64, 16i64);
+        let ground: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let [x, y] = [i % w, i / w];
+                if !(3..13).contains(&y) { 800.0 } else if x < lip { 400.0 } else { 400.0 - drop * vpm }
+            })
+            .collect();
+        let laid = |c: [i64; 2]| if !(3..13).contains(&c[1]) { 0.0 } else if c[0] < lip { 406.4 } else { 406.4 - drop * vpm };
+        let surface: Vec<f32> = (0..w * h).map(|i| laid([i % w, i / w])).collect();
+        let mut sim = Sim::new([w as usize, h as usize], vpm, ground, &surface, 0.0);
+        sim.springs = vec![[8.0, 8.0, 2.0 * vpm.powi(3), 3.0]];
+        for _ in 0..(30.0 / STEP) as usize {
+            sim.step([1, 1], [w - 1, h - 1]);
+            for y in 3..13 {
+                let i = sim.i([w - 2, y]);
+                sim.depth[i] = sim.depth[i].min(6.4);
+            }
+        }
+        (lip - 30..lip)
+            .map(|x| {
+                let i = sim.i([x, 8]);
+                let speed = sim.flux[i].iter().sum::<f32>() / sim.depth[i].max(1.0) / vpm;
+                (x, sim.depth[i], surface[i] - sim.ground[i], speed)
+            })
+            .collect()
+    }
+
     /// Depths coming back from where a strip's just been put, as when the world's built afresh
     /// somewhere else all at once, are of the water there was before, and are let go; those from
     /// anywhere else are kept
@@ -1282,22 +1367,47 @@ mod tests {
         assert!(!covers(&[], &xs, &ys));
     }
 
-    /// Where the water was laid is kept in a byte a column: how far over the ground, or as high as
-    /// the sea for deeper water, kept just as high when a hole's blown under it
+    /// Where the water was laid is kept in 16 bits a column: how far over the ground, a lake 25 m
+    /// deep at 16 voxels a meter as deep as it is, not taken for the sea as it was when it was a
+    /// byte, or as high as the sea for deeper water than that, kept just as high when a hole's blown
+    /// under it
     #[test]
-    fn where_the_water_was_laid_fits_a_byte() {
-        assert_eq!(rest_byte(10.0, 0.0), 0);
-        assert_eq!(rest_byte(10.0, 10.0), 0);
-        assert_eq!(rest_byte(10.0, 26.0), 16);
-        assert_eq!(rest_byte(10.0, 10.0 + 400.0), LAID_SEA);
-        // A hole 5 voxels deep under water laid 16 over the ground: 21 over it now
+    fn where_the_water_was_laid_keeps_a_deep_lake() {
+        assert_eq!(rest_laid(10.0, 0.0), 0);
+        assert_eq!(rest_laid(10.0, 10.0), 0);
+        assert_eq!(rest_laid(10.0, 26.0), 16);
+        assert_eq!(rest_laid(10.0, 10.0 + 400.0), 400);
+        assert_eq!(rest_laid(10.0, 10.0 + 1e6), LAID_SEA);
+        // A hole 5 voxels deep under water laid 16 over the ground: 21 over it now, and under the
+        // deep lake too
         assert_eq!(rest_moved(16, 10.0, 5.0), 21);
+        assert_eq!(rest_moved(400, 10.0, 5.0), 405);
         // The ground come up over it
         assert_eq!(rest_moved(16, 10.0, 30.0), 0);
         // Dry stays dry, the sea stays the sea
         assert_eq!(rest_moved(0, 10.0, 5.0), 0);
         assert_eq!(rest_moved(LAID_SEA, 10.0, 5.0), LAID_SEA);
-        assert_eq!(pack(&[1, 2, 3, 4]), 0x0403_0201);
+        assert_eq!(pack(&[1, 2]), 0x0002_0001);
+        assert_eq!(pack(&[400, LAID_SEA]), 0xffff_0190);
+        // Held where it was laid, a lake 25 m deep far inland with no sea, a spring pouring in:
+        // not drained to nothing nor flooded up as it was when it wasn't held at all
+        let vpm = 16.0;
+        let (w, h) = (48i64, 32i64);
+        let bed = |c: [i64; 2]| (4..w - 4).contains(&c[0]) && (4..h - 4).contains(&c[1]);
+        let ground: Vec<f32> = (0..w * h).map(|i| if bed([i % w, i / w]) { 100.0 } else { 520.0 }).collect();
+        let top = 100.0 + 25.0 * vpm;
+        let surface: Vec<f32> = (0..w * h).map(|i| if bed([i % w, i / w]) { top } else { 0.0 }).collect();
+        let mut sim = Sim::new([w as usize, h as usize], vpm, ground, &surface, 0.0);
+        assert!(sim.rest.iter().all(|&l| l == 0 || l == 400));
+        sim.springs = vec![[20.0, 16.0, 1.0 * vpm.powi(3), 2.0 * vpm]];
+        for _ in 0..(20.0 / STEP) as usize {
+            sim.step([1, 1], [w - 1, h - 1]);
+        }
+        // Within a few centimeters, waves running across water so deep; unheld, the spring would
+        // have flooded it metres deep in that time
+        let off = off_laid(&sim);
+        println!("a lake 25 m deep stands {off:.3} m off where it was laid");
+        assert!(off < 0.05, "{off}");
     }
 
     /// Not a test: how the water worldgen lays out round a desert river settles once it flows,
