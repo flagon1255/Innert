@@ -50,8 +50,11 @@ const KEPT: usize = 96;
 /// stretches between pools of light
 const TORCH_EVERY: usize = 9;
 const TORCH_GAP: f32 = 0.3;
-/// How far a torch's light reaches, in meters
-const TORCH_REACH: f32 = 10.0;
+/// How far a torch's light reaches, in meters, and the light itself: a torch's, as on the walls of
+/// the caves, half again as bright, so its pool of light carries further down a long cave's dark,
+/// the same warm colour so it flickers as a torch does, see flicker() in main.rs
+const TORCH_REACH: f32 = 12.0;
+pub const LONG_TORCH_LIGHT: [f32; 3] = [TORCH_LIGHT[0] * 1.5, TORCH_LIGHT[1] * 1.5, TORCH_LIGHT[2] * 1.5];
 /// How many steps each landing along a way goes level, see walk()
 const LANDING: usize = 9;
 /// The squares, in meters, each system's built in pieces of, see Piece
@@ -920,7 +923,7 @@ fn wall_torch(hollows: &[Shape], floor: Vec3, out: Vec3, most: f32, fit: &mut Ve
     fit.push(Shape::capsule(p(-0.3, 0.0), p(0.22, 0.0), 0.035, 0.035, DARK_STEEL, AIR, false).placed(Placement::Inside));
     fit.push(Shape::capsule(p(0.12, -0.12), p(0.32, 0.4), 0.05, 0.045, WOOD, BARK_DARK, false).placed(Placement::Inside));
     fit.push(Shape::ellipsoid(p(0.34, 0.55), [0.09, 0.09, 0.16], FLAME, AIR).placed(Placement::Inside));
-    Some(Light { position: light, color: TORCH_LIGHT, reach: TORCH_REACH })
+    Some(Light { position: light, color: LONG_TORCH_LIGHT, reach: TORCH_REACH })
 }
 
 impl Terrain {
@@ -987,11 +990,13 @@ impl System {
         let inside = self
             .torches
             .iter()
-            .filter(|l| l.color == TORCH_LIGHT)
+            .filter(|l| l.color == LONG_TORCH_LIGHT)
             .filter_map(|l| trunk.iter().position(|s| (s.at[0] - l.position[0]).hypot(s.at[1] - l.position[1]) < 3.0 && (s.at[2] - l.position[2]).abs() < 4.0))
             .find(|&i| i >= 24 && i + 6 < trunk.len())
             .map(|i| (trunk[i - 3].at, trunk[i + 5].at));
-        let hall = self.chambers.iter().max_by(|a, b| a.wide.total_cmp(&b.wide)).map(|c| (c.floor, c.back, c.wide));
+        // The great hall, or failing that the widest chamber
+        let great = |c: &&Chamber| matches!(c.keep, Keep::Lair | Keep::Hall);
+        let hall = self.chambers.iter().max_by(|a, b| (great(a), a.wide).partial_cmp(&(great(b), b.wide)).unwrap_or(std::cmp::Ordering::Equal)).map(|c| (c.floor, c.back, c.wide));
         LongCave {
             mouth: self.mouths[0].0,
             into: self.mouths[0].1,
@@ -999,7 +1004,7 @@ impl System {
             hall,
             length: self.length(),
             mouths: self.mouths.len(),
-            torches: self.torches.iter().filter(|l| l.color == TORCH_LIGHT).count(),
+            torches: self.torches.iter().filter(|l| l.color == LONG_TORCH_LIGHT).count(),
         }
     }
 }
@@ -1218,6 +1223,27 @@ mod tests {
         }
         println!("{flames} flame voxels, {ore} ore voxels, {ore_in_air} of them in the hollows");
         assert!(flames > 0 && ore > 0 && ore_in_air == 0);
+    }
+
+    /// How long the world takes to build round the long cave nearest the start, 224 m across at
+    /// 16 voxels a meter as the game has it, with the long caves and without, and how many bricks:
+    /// `cargo test --release long_cave_takes -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn long_cave_takes() {
+        let s = TerrainSettings { width_m: 224, height_m: 64, voxels_per_meter: 16, seed: 1, grass_tufts: true };
+        let cache = RiverCache::default();
+        leave_cores(2);
+        let cave = nearest_long_cave(&s, FREE_ROAM_START, &cache).expect("a long cave");
+        let middle = cave.inside.map_or(cave.mouth, |(a, _)| a);
+        let origin = [0, 1].map(|i| ((middle[i] - 112.0) * 16.0) as i64);
+        for (k, on) in [true, false, true, false, true, false].into_iter().enumerate() {
+            dig_long_caves(on);
+            let start = std::time::Instant::now();
+            let (_, world) = generate_area(&s, [origin[0] + k as i64 * 16, origin[1]], [3584, 3584], &cache);
+            println!("long caves {}: {:.0} ms, {} bricks", if on { "on" } else { "off" }, start.elapsed().as_secs_f64() * 1000.0, world.brick_count());
+        }
+        dig_long_caves(true);
     }
 
     /// A map of the long cave nearest the start, from over it: the land shaded by height, the sea
