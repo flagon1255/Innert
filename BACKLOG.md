@@ -6,30 +6,30 @@ the commit it landed in.
 
 ## Queued
 
-29-34 PAUSED (2026-12-06, "stop"): their agents were stopped part way, nothing merged; the unfinished work is in worktrees moonlamps, quietgather, longcaves, softsounds, lightfixes and smallfixes, waiting for the user's call. Items 20-28 are done and in AVI, see Done.
+29-34 RUNNING again (2026-12-09, "Continue"), after a pause (2026-12-06, "stop"): each worktree (moonlamps, quietgather, longcaves, softsounds, lightfixes, smallfixes) brought up to AVI with the look work first, then finished, merged into AVI. Items 20-28 are done and in AVI, see Done.
 
-29. **Moon phases that differ** (2026-12-06, "make moon phases differ"). PAUSED. The moon already
+29. **Moon phases that differ** (2026-12-06, "make moon phases differ"). RUNNING. The moon already
     goes round 8 nights (daynight.rs), but each night should look and feel clearly different: a
     visible crescent, half, gibbous, full and new moon in the sky, and night light to match.
 
 30. **No messages when gathering** (2026-12-06, "remove the on screen messages when farming, like
-    Dug Out and etc"). PAUSED. Drop the text rising off the crosshair when gathering ("Dug out",
+    Dug Out and etc"). RUNNING. Drop the text rising off the crosshair when gathering ("Dug out",
     "+8 Wood" and the like, building.rs popups).
 
 31. **Long caves with torches** (2026-12-06, "add caves that stretch for longer periods, they
-    should have some torches too"). PAUSED. Caves that run on a long way underground, lit here
+    should have some torches too"). RUNNING. Caves that run on a long way underground, lit here
     and there by torches on their walls.
 
-32. **Brighter road lights** (2026-12-06, "make road lights brighter"). PAUSED. The lamps along
+32. **Brighter road lights** (2026-12-06, "make road lights brighter"). RUNNING. The lamps along
     the roads (worldgen/roads.rs) give more light.
 
 33. **Soft sounds instead of the bells** (2026-12-06, "remove these, make something else, that is
-    not that horrible to listen", then "soft sounds are the 1 rule"). PAUSED. The bells that
+    not that horrible to listen", then "soft sounds are the 1 rule"). RUNNING. The bells that
     aren't bell weapons (the dusk/night warning, the gate and portal being placed, the Censer's
     Ember Knell, the Nova and Beacon powers, the target-mark chime) replaced by soft, pleasant
     sounds. Rule from now on: every sound soft.
 
-34. **The loose ends** (2026-12-06, "continue with all in backlog"). PAUSED, all of the list
+34. **The loose ends** (2026-12-06, "continue with all in backlog"). RUNNING, all of the list
     below but the pistol question (asked of the user), the fishing rod and finer models for every
     creature (new work, not fixes).
 
