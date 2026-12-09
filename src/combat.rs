@@ -18645,8 +18645,10 @@ mod tests {
                 out.push((format!("{power:?} on a {}", f.id), weapon));
             }
         }
-        // And each a part of the third batch on brings, see weapons::Component::power
-        for c in library.components.iter().filter(|c| c.power().is_some_and(|p| p as usize >= crate::weapons::Power::Starbreak as usize)) {
+        // And each a part brings, see weapons::Component::power: the third batch on, and the
+        // earlier ones no family has, the Lighthouse's Beacon among them
+        let by_family: Vec<crate::weapons::Power> = out.iter().filter_map(|(_, w)| w.profile.power).collect();
+        for c in library.components.iter().filter(|c| c.power().is_some_and(|p| p as usize >= crate::weapons::Power::Starbreak as usize || !by_family.contains(&p))) {
             let power = c.power();
             if !all && out.iter().any(|(_, w)| w.profile.power == power) {
                 continue;
