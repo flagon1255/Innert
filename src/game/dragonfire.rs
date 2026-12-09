@@ -910,7 +910,7 @@ impl Game {
         self.weapons.push(weapon);
         self.add_item(Item::Weapon(self.weapons.len() - 1), 1);
         self.models_version += 1;
-        self.cues.push(Cue::here(Sound::Chime, 1.0).pitched(0.6));
+        self.cues.push(Cue::here(Sound::Fanfare, 0.8));
         self.say(format!("From the ashes of the {} you take its fang: {name}, a mythic greatsword of the first fire.", dragons::ULTRA.name()));
     }
 

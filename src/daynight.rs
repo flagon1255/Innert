@@ -271,7 +271,7 @@ pub struct DayNight {
     /// Changes whenever the time's set rather than gone by, so what's kept for the last sun is
     /// thrown away, see main.rs
     pub jumps: u32,
-    /// Set for a moment when the dusk starts, and the night, for the HUD and the bell
+    /// Set for a moment when the dusk starts, and the night, for the HUD and the horn
     pub warned: Option<Part>,
     /// Seconds since the part of the day changed, for the HUD to say so
     pub since_change: f64,

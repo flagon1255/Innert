@@ -195,7 +195,7 @@ impl App {
             (true, false) => format!("A portal home of your own stands here. It takes you to the Innert Gate, and brings you back here to {}.", REALMS[realm_of(&self.session).unwrap_or(0)].name),
             (true, true) => "The portal home is moved here. Half its stones came back.".to_owned(),
         });
-        // Dust and chips round its foot, and a deep toll
+        // Dust and chips round its foot, and a soft rush of air over a low hum
         for k in 0..8 {
             let a = k as f64 / 8.0 * TAU;
             let p = at + Vector3::new(a.cos() * 2.0 * vpm, a.sin() * 2.0 * vpm, 0.5 * vpm);
@@ -203,7 +203,7 @@ impl App {
         }
         let view = self.view();
         if let Some(audio) = &mut self.audio {
-            audio.play(audio::Cue::at(audio::Sound::Toll, at + Vector3::new(0.0, 0.0, 3.0 * vpm), 1.0).pitched(if home { 1.2 } else { 0.8 }), &view);
+            audio.play(audio::Cue::at(audio::Sound::Hum, at + Vector3::new(0.0, 0.0, 3.0 * vpm), 0.8).pitched(if home { 1.2 } else { 0.8 }), &view);
             audio.play(audio::Cue::at(audio::Sound::Place, at, 1.0).pitched(0.6), &view);
         }
         self.save_game(false);

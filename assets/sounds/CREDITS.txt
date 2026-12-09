@@ -1,7 +1,11 @@
 INNERT SOUND CREDITS
 ====================
 
-Every sound effect in Innert is made from the recordings below. All of them are released under
+Every sound effect in Innert is made from the recordings below, but for a few soft ones made in the
+game's own code (src\audio.rs): the plucked run when something good comes, the horn at dusk, the hum
+of a gate, the swell of light, the soft pluck of a mark and the ember knell's smoulder. The bells
+toll_1, toll_2, chime_1 and chime_2 aren't played any more; they're kept only for the tests that
+make sure what took their place is softer. All of the recordings are released under
 Creative Commons CC0 1.0 (public domain dedication): free to use, change and give away, for any
 purpose, with no conditions. They're credited here anyway, with thanks to the people who made them.
 
