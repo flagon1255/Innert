@@ -875,7 +875,8 @@ struct View {
     previous_world_to_pixel: Matrix4<f32>,
     /// The day going round, see daynight::Sky: towards the sun, its light and how much the stars
     /// show, towards the moon and how bright it is, the light the world's lit by, and what the light
-    /// cache keeps light relative to. Only traverse.comp reads these.
+    /// cache keeps light relative to. Only traverse.comp reads these. The sun's w is how big the
+    /// moon's drawn tonight and the cache level's how warm, see daynight::moon_looks().
     sun: [f32; 4],
     sun_light: [f32; 4],
     moon: [f32; 4],
@@ -898,11 +899,11 @@ impl View {
         View {
             pixel_to_ray,
             previous_world_to_pixel,
-            sun: v(sky.sun, 0.0),
+            sun: v(sky.sun, sky.moon_size),
             sun_light: c(sky.sun_light, sky.stars),
             moon: v(sky.moon, sky.moon_shine),
             key_light: c(sky.key_light, sky.moon_phase),
-            cache_level: c(sky.cache_level, 0.0),
+            cache_level: c(sky.cache_level, sky.moon_warmth),
             realm,
             realm_sky: sky_tint(realm),
             detail: [0.0; 4],
@@ -3421,6 +3422,11 @@ impl App {
                 let mut cycle = daynight::DayNight::new(daynight::Clock::default());
                 // `--set day=3` for the fourth day, and its moon
                 if let Some(day) = setting("day").and_then(|v| v.parse::<u32>().ok()) {
+                    cycle.clock.day = day;
+                }
+                // `--set moon=half` or `moon=2` for the first night with that moon, see
+                // DayNight::day_of_moon_named()
+                if let Some(day) = setting("moon").and_then(|v| daynight::DayNight::day_of_moon_named(&v)) {
                     cycle.clock.day = day;
                 }
                 if let Some(hour) = setting("time").and_then(|v| v.parse::<f64>().ok()) {

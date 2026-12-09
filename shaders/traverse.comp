@@ -2046,9 +2046,17 @@ vec3 sunColor() {
     return view.keyLight.rgb;
 }
 
-// The night sky's own colour, darker below the horizon
+// How bright the moon is tonight, 0 new to 1 full: a little less than how much of it's lit. Has to
+// match moon_bright() in src\daynight.rs.
+float moonBright() {
+    return pow(0.5 - 0.5 * cos(view.keyLight.w), 1.25);
+}
+
+// The night sky's own colour, darker below the horizon: darker and greyer on a night with no moon,
+// lighter and bluer the brighter it is. Has to match night_sky_tint() in src\daynight.rs.
 vec3 nightSky(vec3 dir) {
     vec3 night = mix(vec3(0.022, 0.028, 0.050), vec3(0.008, 0.014, 0.040), sqrt(clamp(dir.z, 0, 1)));
+    night *= mix(vec3(0.85, 0.82, 0.76), vec3(1.15, 1.25, 1.4), moonBright());
     return mix(night, night * 0.5, clamp(-dir.z * 4.0, 0, 1));
 }
 
@@ -2073,7 +2081,7 @@ vec3 skyColor(vec3 dir) {
     }
     // The night sky, a little lighter round the moon. Has to match zenith() in src\daynight.rs.
     vec3 night = nightSky(dir);
-    night += vec3(0.045, 0.055, 0.08) * view.moon.w * (0.5 - 0.5 * cos(view.keyLight.w)) * pow(max(dot(dir, view.moon.xyz), 0), 8);
+    night += vec3(0.045, 0.055, 0.08) * view.moon.w * moonBright() * pow(max(dot(dir, view.moon.xyz), 0), 8);
     float day = daylight();
     return sky * day + night * (1 - day);
 }
@@ -2139,38 +2147,52 @@ vec3 sunDisc(vec3 dir) {
     float aureole = (pow(d, 300.0) * 1.0 + pow(d, 40.0) * 0.3) * (0.3 + 0.7 * goldenHour());
     vec3 color = view.sunLight.rgb * (pow(d, 2000.0) * 50.0 + aureole + pow(d, 12.0) * 0.15);
     if (view.moon.w > 0.001) {
-        // A pale disc far off, darker where its seas are, lit as much as its phase says, the rest
-        // of it just showing, with a soft glow round it as bright as it is
+        // A pale disc far off, darker where its seas are, lit as much as its phase says: a thin
+        // crescent, a half moon, a gibbous moon or a full one. The rest of it just shows, by the
+        // light the world throws back at it, most with only a sliver lit and hardly at all when it's
+        // new. A soft glow round it as bright as it is, and a wider one round the brighter moons,
+        // which the water breaks up into a path of light. Night by night a little bigger or
+        // smaller, colder or warmer, see moon_looks() in src\daynight.rs.
         vec3 m = view.moon.xyz;
         float c = dot(dir, m);
         float phase = view.keyLight.w;
         float lit_part = 0.5 - 0.5 * cos(phase);
+        float bright = moonBright();
         // Much bigger than it'd really look, so it's there to see
         const float MOON_RADIUS = 0.036;
-        if (c > cos(MOON_RADIUS)) {
+        float radius = MOON_RADIUS * (view.sun.w > 0 ? view.sun.w : 1.0);
+        float warmth = view.cacheLevel.w;
+        vec3 tint = mix(vec3(0.95, 0.96, 1.0), warmth > 0 ? vec3(1.0, 0.92, 0.78) : vec3(0.84, 0.92, 1.0), abs(warmth) * 0.6);
+        if (c > cos(radius)) {
             vec3 helper = abs(m.z) < 0.99 ? vec3(0, 0, 1) : vec3(1, 0, 0);
+            // Left and up across it
             vec3 u = normalize(cross(helper, m));
             vec3 v = cross(m, u);
-            vec2 p = vec2(dot(dir, u), dot(dir, v)) / MOON_RADIUS;
+            vec2 p = vec2(dot(dir, u), dot(dir, v)) / radius;
             float seas = 0.28 * (1 - smoothstep(0.0, 0.45, length(p - vec2(0.25, 0.18))))
                 + 0.2 * (1 - smoothstep(0.0, 0.3, length(p - vec2(-0.3, -0.25))))
                 + 0.15 * (1 - smoothstep(0.0, 0.25, length(p - vec2(0.1, -0.45))));
             float edge = smoothstep(1.0, 0.9, length(p));
             // The sphere it is, lit from the side its phase says: from behind when new, from the
-            // front when full
+            // front when full, from the right waxing and the left waning, and a little from
+            // below, the way the sun's gone down
             vec3 n = vec3(p, sqrt(max(1 - dot(p, p), 0)));
-            vec3 light = vec3(sin(phase), 0, -cos(phase));
-            float day_side = smoothstep(-0.04, 0.08, dot(n, light));
-            color += vec3(0.95, 0.96, 1.0) * 1.6 * (1 - seas) * edge * view.moon.w * mix(0.035, 1.0, day_side);
+            float s = sin(phase);
+            vec3 light = vec3(-0.94 * s, -0.34 * abs(s), -cos(phase));
+            float day_side = smoothstep(-0.03, 0.06, dot(n, light));
+            float earthshine = mix(0.003, 0.016, smoothstep(0.0, 0.12, lit_part)) * (1 - 0.7 * lit_part);
+            color += tint * 1.6 * (1 - seas) * edge * view.moon.w * mix(earthshine, 1.0, day_side);
         }
-        color += vec3(0.5, 0.55, 0.7) * pow(max(c, 0), 300.0) * 0.25 * view.moon.w * lit_part;
+        float near = max(c, 0);
+        color += tint * vec3(0.53, 0.58, 0.74) * view.moon.w * (pow(near, 300.0) * 0.3 * bright + pow(near, 60.0) * 0.02 * bright * bright);
     }
     if (view.sunLight.w > 0.001 && dir.z > 0.0) {
-        // Points on a fine grid round the sky, a few of its cells with one, twinkling a little
+        // Points on a fine grid round the sky, a few of its cells with one, twinkling a little:
+        // twice as many on a night with no moon as under a full one
         vec3 q = dir * 520.0;
         vec3 cell = floor(q);
         uint h = hash(uvec3(ivec3(cell) + 4096));
-        if ((h & 255u) < 7u) {
+        if ((h & 255u) < uint(mix(10.0, 5.0, moonBright()))) {
             vec3 at = cell + 0.25 + 0.5 * vec3(h >> 8 & 15u, h >> 12 & 15u, h >> 16 & 15u) / 15.0;
             float near = 1 - smoothstep(0.0, 0.32, length(q - at));
             float bright = 0.25 + 0.75 * float(h >> 20 & 255u) / 255.0;

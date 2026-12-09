@@ -52,15 +52,15 @@ const SWAP_Z: f64 = -0.025;
 /// degrees: redder below, whiter above
 const SUN_GOLD: [f64; 3] = [1.0, 0.68, 0.38];
 const SUN_GOLD_Z: f64 = 0.12;
-/// The moon's light at its brightest, high in the sky
-const MOONLIGHT: [f64; 3] = [0.050, 0.066, 0.112];
+/// The full moon's light, high in the sky: a clear cold blue, enough to see a long way by
+const MOONLIGHT: [f64; 3] = [0.056, 0.078, 0.148];
+/// The light on a night with no moon, from the stars and the sky: dim and greyer, a fifth or so of
+/// the full moon's, but some, so no night's black, and the lamps and fires stand out in it
+const STARLIGHT: [f64; 3] = [0.014, 0.017, 0.026];
 /// How much brighter the night's shown, as eyes get used to the dark
 pub const NIGHT_EXPOSURE: f64 = 1.45;
 /// Nights from one full moon to the next: it waxes and wanes through new, crescent and half
 pub const LUNAR_NIGHTS: u32 = 8;
-/// How much of the full moon's light there is when it's new: some, from the stars and the sky, so
-/// no night's black
-const NEW_MOON_LIGHT: f64 = 0.3;
 /// The real seconds before the night when the dusk is warned of
 pub const WARN_SECONDS: f64 = DUSK_SECONDS + 20.0;
 
@@ -172,15 +172,47 @@ pub fn sun_light(z: f64) -> [f64; 3] {
     color.map(|c| c * strength)
 }
 
-/// The moon's, with it `z` up and `phase` radians round from new, PI full
+/// The moon's, with it `z` up and `phase` radians round from new, PI full: the starlight on a night
+/// with no moon, more and bluer the more of it's lit, so each night of its round is lit its own way
 pub fn moon_light(z: f64, phase: f64) -> [f64; 3] {
-    let strength = smoothstep(0.0, 0.3, z) * (NEW_MOON_LIGHT + (1.0 - NEW_MOON_LIGHT) * lit_part(phase));
-    MOONLIGHT.map(|c| c * strength)
+    mix3(STARLIGHT, MOONLIGHT, moon_bright(phase)).map(|c| c * smoothstep(0.0, 0.3, z))
 }
 
 /// How much of the moon's face is lit at `phase`, 0 new to 1 full
 pub fn lit_part(phase: f64) -> f64 {
     0.5 - 0.5 * phase.cos()
+}
+
+/// How bright the moon is at `phase`, 0 new to 1 full: a little less than how much of it's lit, as
+/// a half moon gives less than half a full moon's light, so a full moon's night stands out from the
+/// nights either side of it. Has to match moonBright() in traverse.comp.
+pub fn moon_bright(phase: f64) -> f64 {
+    lit_part(phase).powf(1.25)
+}
+
+/// How the night sky's coloured with the moon at `phase`: darker and greyer on a night with no
+/// moon, the stars all there is, lighter and bluer the brighter the moon. Has to match nightSky() in
+/// traverse.comp.
+pub fn night_sky_tint(phase: f64) -> [f64; 3] {
+    mix3([0.85, 0.82, 0.76], [1.15, 1.25, 1.4], moon_bright(phase))
+}
+
+/// How much more the stars show with the moon at `phase`: more of them, and brighter, on a dark
+/// night, a few washed out by a full moon
+pub fn star_shine(phase: f64) -> f64 {
+    1.35 - 0.6 * moon_bright(phase)
+}
+
+/// How the moon looks on night `night`, so no two nights' moons are quite the same: how big it is
+/// against how big it usually is, a few hundredths either way, and how warm it is, -1 a cold
+/// silver to 1 a pale gold
+pub fn moon_looks(night: u32) -> (f64, f64) {
+    let mut h = night.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    let (a, b) = ((h & 0xffff) as f64 / 65535.0, (h >> 16) as f64 / 65535.0);
+    (0.93 + 0.14 * a, 2.0 * b - 1.0)
 }
 
 /// The moon's phase on the night after day `day`, radians round from new: full the first night,
@@ -218,10 +250,12 @@ pub fn day_exposure(z: f64) -> f64 {
     1.0 - (1.0 - MIDDAY_EXPOSURE) * smoothstep(0.3, 0.85, z)
 }
 
-/// The sky straight up with the sun `z` up, as skyColor() in traverse.comp has it
-fn zenith(z: f64) -> [f64; 3] {
+/// The sky straight up with the sun `z` up and the moon at `phase`, as skyColor() in traverse.comp
+/// has it
+fn zenith(z: f64, phase: f64) -> [f64; 3] {
     let day = daylight(z);
-    let night = [0.008, 0.014, 0.040];
+    let tint = night_sky_tint(phase);
+    let night = [0.008 * tint[0], 0.014 * tint[1], 0.040 * tint[2]];
     mix3(night, [0.08, 0.3, 0.92], day)
 }
 
@@ -243,6 +277,10 @@ pub struct Sky {
     pub stars: f64,
     /// The moon's phase, radians round from new, PI full
     pub moon_phase: f64,
+    /// How big the moon's drawn against how big it usually is, and how warm, -1 to 1, see
+    /// moon_looks()
+    pub moon_size: f64,
+    pub moon_warmth: f64,
     /// What the light bounced onto faces is kept relative to, see cacheAdd() in traverse.comp:
     /// about how bright everything lit by the sun and the sky is
     pub cache_level: [f64; 3],
@@ -271,7 +309,7 @@ impl Sky {
         let moonlit = sun.z < SWAP_Z;
         let (key, key_light) = if moonlit { (moon, moon_light(moon.z, phase)) } else { (sun, sun_light(sun.z)) };
         let day = daylight(sun.z);
-        let sky = zenith(sun.z);
+        let sky = zenith(sun.z, phase);
         let cache_level = [0, 1, 2].map(|i| (0.3 * key_light[i] + 0.7 * sky[i]).max(0.012));
         Sky {
             sun,
@@ -280,8 +318,10 @@ impl Sky {
             key_light,
             sun_light: sun_light(sun.z),
             moon_shine: smoothstep(-0.05, 0.1, moon.z) * (1.0 - 0.85 * day),
-            stars: (1.0 - smoothstep(0.0, 0.6, day)) * smoothstep(-0.02, 0.1, -sun.z),
+            stars: (1.0 - smoothstep(0.0, 0.6, day)) * smoothstep(-0.02, 0.1, -sun.z) * star_shine(phase),
             moon_phase: phase,
+            moon_size: 1.0,
+            moon_warmth: 0.0,
             cache_level,
             exposure: (1.0 + (NIGHT_EXPOSURE - 1.0) * (1.0 - day)) * day_exposure(sun.z),
             night: 1.0 - day,
@@ -384,14 +424,38 @@ impl DayNight {
 
     /// The sky as drawn now
     pub fn sky(&self) -> Sky {
-        Sky::with_moon(self.drawn, self.moon_phase())
+        let mut sky = Sky::with_moon(self.drawn, self.moon_phase());
+        (sky.moon_size, sky.moon_warmth) = moon_looks(self.night());
+        sky
     }
 
-    /// The moon's phase tonight, or last night till the dawn's over: the day's counted from the
-    /// dawn, and the moon's the night's
+    /// Which night it is, tonight's or last night's till the dawn's over: the day's counted from
+    /// the dawn, and the moon's the night's
+    pub fn night(&self) -> u32 {
+        if self.clock.seconds < DAWN_SECONDS + DAY_SECONDS { self.clock.day.saturating_sub(1) } else { self.clock.day }
+    }
+
+    /// The moon's phase tonight, see night()
     pub fn moon_phase(&self) -> f64 {
-        let night = if self.clock.seconds < DAWN_SECONDS + DAY_SECONDS { self.clock.day.saturating_sub(1) } else { self.clock.day };
-        moon_phase(night)
+        moon_phase(self.night())
+    }
+
+    /// The day whose night has the moon `k` eighths of the way round from new, 0 new, 4 full, so a
+    /// night of any moon can be picked, `--set moon=` in main.rs: the first such day
+    pub fn day_of_moon(k: u32) -> u32 {
+        (k + LUNAR_NIGHTS / 2) % LUNAR_NIGHTS
+    }
+
+    /// The day `--set moon=` picks: 0 to 7 eighths round from new, or `new`, `crescent`, `half`,
+    /// `gibbous` or `full`, waxing, or `waning` before any of those but the first and last
+    pub fn day_of_moon_named(name: &str) -> Option<u32> {
+        let name = name.trim().to_lowercase();
+        if let Ok(k) = name.parse::<u32>() {
+            return Some(Self::day_of_moon(k % LUNAR_NIGHTS));
+        }
+        let (waning, name) = name.strip_prefix("waning").map_or((false, name.as_str()), |rest| (true, rest.trim_start_matches(['_', ' ', '-'])));
+        let k = ["new", "crescent", "half", "gibbous", "full"].iter().position(|n| *n == name)? as u32;
+        Some(Self::day_of_moon(if waning { (LUNAR_NIGHTS - k) % LUNAR_NIGHTS } else { k }))
     }
 
     /// The sky for the sun at `azimuth` and `elevation` in degrees, held there, as the old settings
@@ -412,7 +476,7 @@ impl DayNight {
         sky.night = 0.0;
         sky.golden = golden(sun.z);
         sky.moonlit = false;
-        let z = zenith(sun.z);
+        let z = zenith(sun.z, PI);
         sky.cache_level = [0, 1, 2].map(|i| (0.3 * sky.key_light[i] + 0.7 * z[i]).max(0.012));
         sky
     }
@@ -444,11 +508,14 @@ impl DayNight {
         let (shown, moon) = if angle <= PI as f32 { (angle, false) } else { (angle - PI as f32, true) };
         let at = center + vec2(-shown.cos(), -shown.sin()) * (radius - 7.0);
         if moon {
-            // As much of it lit as tonight's phase
-            let lit = lit_part(self.moon_phase()) as f32;
+            // As much of it lit as tonight's phase, from the right waxing and the left waning, as
+            // it's drawn in the sky
+            let phase = self.moon_phase();
+            let lit = lit_part(phase) as f32;
+            let side = if phase < PI { -1.0 } else { 1.0 };
             painter.circle_filled(at, 6.0, Color32::from_rgb(225, 230, 240));
             if lit < 0.98 {
-                painter.circle_filled(at + vec2(12.0 * lit, 0.0), 6.0, sky);
+                painter.circle_filled(at + vec2(side * 12.0 * lit, 0.0), 6.0, sky);
             }
             painter.circle_stroke(at, 6.0, Stroke::new(1.0f32, Color32::from_white_alpha(70)));
         } else {
@@ -539,7 +606,7 @@ mod tests {
         let after = Sky::at(sun_angle(SUNSET) + 0.06);
         assert!(!before.moonlit && after.moonlit);
         assert!(luma(before.key_light) < 0.02 && luma(after.key_light) < 0.02);
-        assert!(noon.stars < 1e-9 && midnight.stars > 0.9);
+        assert!(noon.stars < 1e-9 && midnight.stars > 0.7);
     }
 
     // What's drawn only moves on in steps, at most one every second or so, but keeps up
@@ -585,7 +652,7 @@ mod tests {
         let luma = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let new = luma(moon_light(0.8, 0.0));
         let full = luma(moon_light(0.8, PI));
-        assert!(new > 0.25 * full && new < 0.5 * full);
+        assert!(new > 0.12 * full && new < 0.25 * full);
         // All night long the phase stays, and the dawn after it too
         let mut cycle = DayNight::new(Clock::default());
         cycle.set_hour(20.0);
@@ -602,6 +669,62 @@ mod tests {
         assert_ne!(cycle.moon_phase(), tonight);
         assert_eq!(phase_name(PI), "Full moon");
         assert_eq!(phase_name(0.0), "New moon");
+    }
+
+    // Each night of the moon's round is lit its own way: from the new moon to the full, the
+    // moonlight's brighter and bluer each night, the sky lighter and the stars fewer, a full moon's
+    // night well over three times as bright as a moonless one, and the moon a little different
+    // night to night. Any moon's night can be picked, and the shader works the moon out the same.
+    #[test]
+    fn every_night_of_the_moon_differs() {
+        let luma = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let blue = |c: [f64; 3]| c[2] / luma(c);
+        let at = |k: u32| {
+            let mut cycle = DayNight::new(Clock::default());
+            cycle.clock.day = DayNight::day_of_moon(k);
+            cycle.set_hour(0.5);
+            cycle.sky()
+        };
+        let skies: Vec<Sky> = (0..=4).map(at).collect();
+        for (k, sky) in skies.iter().enumerate() {
+            assert!((lit_part(sky.moon_phase) - lit_part(k as f64 / 8.0 * TAU)).abs() < 1e-9, "night {k} has the wrong moon");
+            assert!(sky.moonlit);
+        }
+        for pair in skies.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            assert!(luma(b.key_light) > luma(a.key_light) * 1.1, "a night's moonlight no brighter than the one before");
+            assert!(blue(b.key_light) >= blue(a.key_light), "a night's moonlight less blue than the one before");
+            assert!(luma(b.cache_level) > luma(a.cache_level), "a night's sky no lighter than the one before");
+            assert!(b.stars < a.stars);
+        }
+        let (new, full) = (&skies[0], &skies[4]);
+        assert!(luma(full.key_light) > 3.5 * luma(new.key_light));
+        assert!(luma(new.key_light) > 0.01, "a moonless night too dark to play");
+        assert!(blue(full.key_light) > blue(new.key_light) * 1.1);
+        // The waxing and the waning moon of the same size light the night alike
+        assert!((luma(at(2).key_light) - luma(at(6).key_light)).abs() < 1e-9);
+        // A little bigger or smaller and warmer or colder night by night, never much
+        let looks: Vec<(f64, f64)> = (0..64).map(moon_looks).collect();
+        assert!(looks.iter().all(|&(size, warmth)| (0.92..=1.08).contains(&size) && (-1.0..=1.0).contains(&warmth)));
+        assert!(looks.windows(2).all(|w| w[0] != w[1]));
+        assert!(looks.iter().any(|l| l.0 < 0.97) && looks.iter().any(|l| l.0 > 1.03) && looks.iter().any(|l| l.1 < -0.5) && looks.iter().any(|l| l.1 > 0.5));
+        let mut cycle = DayNight::new(Clock::default());
+        cycle.clock.day = 5;
+        cycle.set_hour(23.0);
+        assert_eq!((cycle.sky().moon_size, cycle.sky().moon_warmth), moon_looks(5));
+        // Picked by name or by eighths
+        for (name, k) in [("new", 0), ("crescent", 1), ("half", 2), ("gibbous", 3), ("full", 4), ("waning gibbous", 5), ("waning_half", 6), ("waning crescent", 7), ("6", 6)] {
+            let day = DayNight::day_of_moon_named(name).unwrap_or_else(|| panic!("{name} not known"));
+            assert!((moon_phase(day) - k as f64 / 8.0 * TAU).abs() < 1e-9, "{name} picks the wrong moon");
+        }
+        assert_eq!(DayNight::day_of_moon_named("blue"), None);
+        assert_eq!(DayNight::day_of_moon_named("full"), Some(0), "the first night's full");
+        // The shader has the same moon and the same night sky
+        let shader = include_str!("../shaders/traverse.comp");
+        assert!(shader.contains("return pow(0.5 - 0.5 * cos(view.keyLight.w), 1.25);"));
+        assert!(shader.contains("night *= mix(vec3(0.85, 0.82, 0.76), vec3(1.15, 1.25, 1.4), moonBright());"));
+        assert_eq!(night_sky_tint(0.0), [0.85, 0.82, 0.76]);
+        assert_eq!(night_sky_tint(PI), [1.15, 1.25, 1.4]);
     }
 
     // The hours after sunrise and before sunset are golden, the middle of the day and the night
