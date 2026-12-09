@@ -10,7 +10,7 @@ mod crags;
 pub use crags::carve_crags;
 mod dragonlair;
 mod longcaves;
-pub use longcaves::{LongCave, dig_long_caves, nearest_long_cave};
+pub use longcaves::{dig_long_caves, nearest_long_cave};
 mod ravines;
 mod roads;
 mod towns;

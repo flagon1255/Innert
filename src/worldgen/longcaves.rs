@@ -71,6 +71,7 @@ pub(super) struct Step {
 #[derive(Clone, Debug)]
 pub(super) struct Way {
     pub steps: Vec<Step>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub from: Option<(usize, usize)>,
     pub mouth_first: bool,
     pub mouth_last: bool,
@@ -967,7 +968,7 @@ impl Terrain {
 /// in there; a spot on the trunk's floor a few steps short of a torch on its wall, deep in, and
 /// one a way on past it to look at; the floor of its great hall or biggest chamber and the way
 /// back out of it, and how far out its floor goes; how long all its ways are together, how many
-/// mouths and torches it has, and the trunk's floor, step by step, and each branch's
+/// mouths and torches it has
 #[derive(Clone, Debug)]
 pub struct LongCave {
     pub mouth: [f32; 3],
@@ -977,7 +978,6 @@ pub struct LongCave {
     pub length: f32,
     pub mouths: usize,
     pub torches: usize,
-    pub ways: Vec<Vec<[f32; 3]>>,
 }
 
 impl System {
@@ -1000,7 +1000,6 @@ impl System {
             length: self.length(),
             mouths: self.mouths.len(),
             torches: self.torches.iter().filter(|l| l.color == TORCH_LIGHT).count(),
-            ways: self.ways.iter().map(|w| w.steps.iter().map(|s| s.at).collect()).collect(),
         }
     }
 }
