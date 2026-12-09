@@ -132,6 +132,10 @@ pub struct Session {
     pub gate_action: Option<GateAction>,
     /// Going through to another realm: which, and since when, as the screen darkens
     pub leaving: Option<(usize, Instant)>,
+    /// The loading screen of the realm being gone through to, coming up as the screen darkens, so
+    /// it's there the moment it's dark rather than after going through's been worked out behind
+    /// the black, see travel()
+    pub leaving_board: Option<crate::loading::Board>,
     /// Whether the realm's three raid bosses are beaten, and its finale's risen if it has one
     finale_risen: bool,
     trial: Trial,
@@ -167,6 +171,7 @@ impl Session {
             gate_open: false,
             gate_action: None,
             leaving: None,
+            leaving_board: None,
             finale_risen: false,
             trial: Trial::default(),
             creator: None,
@@ -298,6 +303,7 @@ impl App {
         session.due = false;
         session.gate_open = false;
         session.leaving = None;
+        session.leaving_board = None;
 
         // What the player carries and how they are
         self.game.leave_world(save.seed);
@@ -595,6 +601,7 @@ impl App {
             GateAction::Travel(to) => {
                 self.session.gate_open = false;
                 self.session.leaving = Some((to, Instant::now()));
+                self.session.leaving_board = Some(self.travel_board(to));
                 self.set_focus(true);
             }
             GateAction::SetIn(realm) => {

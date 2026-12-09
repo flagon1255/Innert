@@ -1647,6 +1647,60 @@ fn glow(mesh: &mut Mesh, center: Pos2, radius: egui::Vec2, color: Color32) {
     }
 }
 
+/// How grey the glow behind the land is in its middle, see smooth_glow()
+const PAGE_GLOW: u8 = 18;
+/// How many of the window's pixels each of smooth_glow()'s is across
+const GLOW_PIXEL: f32 = 2.0;
+
+/// A glow filling the ellipse in `rect`, grey `middle` in the middle fading out to nothing at its
+/// edge, `alpha` of the way opaque, worked out for every other pixel and dithered. Drawn as a mesh,
+/// fading from so dark a grey to nothing over the whole window, it fell in rings a step of grey
+/// each, a few dozen pixels apart. Made again only when the window's size changes.
+fn smooth_glow(painter: &egui::Painter, rect: Rect, middle: u8, alpha: f32) {
+    let ctx = painter.ctx();
+    let scale = ctx.pixels_per_point() / GLOW_PIXEL;
+    let size = [(rect.width() * scale).ceil().max(1.0) as usize, (rect.height() * scale).ceil().max(1.0) as usize];
+    let id = egui::Id::new("loading glow");
+    let kept = ctx.data_mut(|d| d.get_temp::<([usize; 2], u8, egui::TextureHandle)>(id)).filter(|k| k.0 == size && k.1 == middle);
+    let texture = match kept {
+        Some((.., texture)) => texture,
+        None => {
+            let texture = ctx.load_texture("loading glow", glow_image(size, middle), egui::TextureOptions::NEAREST);
+            ctx.data_mut(|d| d.insert_temp(id, (size, middle, texture.clone())));
+            texture
+        }
+    };
+    painter.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(alpha));
+}
+
+/// The pixels of smooth_glow()'s glow, `size` of them, lighting the page's INK: to `middle` grey in
+/// the middle, falling off to the ink at its edge as a mesh's would, each pixel rounded up or down
+/// by a threshold of its own, ordered so neighbours differ, so the steps between greys are spread
+/// into a fine grain; nothing past the edge
+fn glow_image(size: [usize; 2], middle: u8) -> egui::ColorImage {
+    const BAYER: [[f32; 4]; 4] = [[0.0, 8.0, 2.0, 10.0], [12.0, 4.0, 14.0, 6.0], [3.0, 11.0, 1.0, 9.0], [15.0, 7.0, 13.0, 5.0]];
+    let ink = INK[0] as f32;
+    let mut pixels = Vec::with_capacity(size[0] * size[1]);
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let u = (x as f32 + 0.5) / size[0] as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / size[1] as f32 * 2.0 - 1.0;
+            let out = u.hypot(v);
+            if out >= 1.0 {
+                pixels.push(Color32::TRANSPARENT);
+                continue;
+            }
+            let shade = ink + (middle as f32 - ink) * (1.0 - out);
+            // Added to the ink, as a premultiplied colour with no alpha, so as the page fades in or
+            // out the glow fades with it rather than standing over the world as a dark ellipse
+            let grey = (shade + (BAYER[y % 4][x % 4] + 0.5) / 16.0 - 0.5).round().clamp(ink, 255.0) as u8;
+            let more = grey - INK[0];
+            pixels.push(Color32::from_rgba_premultiplied(more, more, more, 0));
+        }
+    }
+    egui::ColorImage { size, pixels }
+}
+
 /// Tips shown along the foot of the loading screen, a few seconds each
 const TIPS: [&str; 12] = [
     "Gather by swinging a tool: an axe at trees, a pickaxe at rock, a shovel at clay.",
@@ -1709,9 +1763,7 @@ fn page(painter: &egui::Painter, screen: Rect, alpha: f32) {
     let (w, h) = (screen.width(), screen.height());
     let fade = |c: Color32| c.gamma_multiply(alpha);
     painter.rect_filled(screen, 0.0, fade(rgb(INK)));
-    let mut mesh = Mesh::default();
-    glow(&mut mesh, pos2(w * 0.5, h * 0.5), vec2(w * 0.46, h * 0.42), fade(Color32::from_gray(18)));
-    painter.add(Shape::mesh(mesh));
+    smooth_glow(painter, Rect::from_center_size(pos2(w * 0.5, h * 0.5), vec2(w * 0.92, h * 0.84)), PAGE_GLOW, alpha);
     let page = page_rect(screen);
     painter.rect_stroke(page, 0.0, Stroke::new(1.0f32, fade(Color32::from_white_alpha(40))), StrokeKind::Inside);
     painter.rect_stroke(page.shrink(4.0), 0.0, Stroke::new(1.0f32, fade(Color32::from_white_alpha(16))), StrokeKind::Inside);

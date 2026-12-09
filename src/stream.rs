@@ -1234,8 +1234,16 @@ impl App {
             return;
         };
         stream.teleport = None;
-        // Going on with a game somewhere the world wasn't, the loading screen's shown meanwhile
-        let board = self.session.arriving.then(|| self.arrival_board());
+        // Going on with a game somewhere the world wasn't, the loading screen's shown meanwhile: the
+        // one already up for going through to another realm, the land round where the player's to
+        // stand now rising on it, see travel_board()
+        let board = self.session.arriving.then(|| match self.session.leaving_board.take() {
+            Some(board) => {
+                self.show_arrival_land(board.progress());
+                board
+            }
+            None => self.arrival_board(),
+        });
         self.start_teleport(&mut stream, board);
         if let Some(teleport) = &mut stream.teleport {
             teleport.dark = 1.0;
@@ -1247,16 +1255,30 @@ impl App {
     /// realm's name over it in Realms, and the land round where the player's to stand rising on it
     fn arrival_board(&self) -> crate::loading::Board {
         let progress = crate::loading::Progress::arriving();
-        let at = self.player.as_ref().map_or(camera_to_voxels(self.camera.position, self.world.size), |p| p.position);
-        let vpm = self.world.voxels_per_meter as f64;
-        let middle = [0, 1].map(|i| ((self.world.origin[i] as f64 + at[i]) / vpm) as f32);
-        progress.show_land(self.terrain_settings(), middle);
+        self.show_arrival_land(&progress);
         let (title, subtitle) = match (self.session.mode, crate::session::realm_of(&self.session)) {
             (Some(crate::save::Mode::Realms), Some(realm)) => (crate::realms::REALMS[realm].name.to_owned(), "Realms".to_owned()),
             (Some(mode), _) => ("Innert".to_owned(), mode.name().to_owned()),
             (None, _) => ("Innert".to_owned(), String::new()),
         };
         crate::loading::Board::new(progress, title, subtitle)
+    }
+
+    /// The land round where the player or the camera is now, to rise on the loading screen showing
+    /// `progress`
+    fn show_arrival_land(&self, progress: &Arc<crate::loading::Progress>) {
+        let at = self.player.as_ref().map_or(camera_to_voxels(self.camera.position, self.world.size), |p| p.position);
+        let vpm = self.world.voxels_per_meter as f64;
+        let middle = [0, 1].map(|i| ((self.world.origin[i] as f64 + at[i]) / vpm) as f32);
+        progress.show_land(self.terrain_settings(), middle);
+    }
+
+    /// The loading screen for going through to realm `to`, its name over it: up as the screen
+    /// darkens, before where the player's to stand there's been worked out, so nothing's frozen
+    /// behind the black; its land's put on it once it has, see rebuild_world()
+    pub(super) fn travel_board(&self, to: usize) -> crate::loading::Board {
+        let realm = &crate::realms::REALMS[to.min(crate::realms::REALMS.len() - 1)];
+        crate::loading::Board::new(crate::loading::Progress::arriving(), realm.name.to_owned(), "Realms".to_owned())
     }
 
     /// Moving the world on all at once, see start_teleport(): the screen goes dark, the world
