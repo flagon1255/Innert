@@ -51,6 +51,11 @@ pub use cavecamps::CaveFire;
 /// How far away things can be picked up or hit, in meters
 pub const REACH: f64 = 4.0;
 /// Hunger drops from full to empty in this many seconds
+/// How wide an item's card is where it pops up, in points, and how far apart a weapon's card's two
+/// columns are in a window shorter than CARD_TALL, see Game::card_width()
+const CARD_WIDTH: f32 = 280.0;
+const CARD_GAP: f32 = 22.0;
+const CARD_TALL: f32 = 820.0;
 const HUNGER_SECONDS: f64 = 600.0;
 /// Animals further than this aren't drawn, and food further than that, in meters
 const ANIMAL_RANGE: f64 = 90.0;
@@ -7377,10 +7382,13 @@ impl Game {
         {
             let item = pickup.item;
             let beside = on_screen(pickup.at(vpm)).map_or(center, |p| p.max(center - vec2(0.0, 220.0)).min(center + vec2(0.0, 120.0)));
-            let at = pos2(center.x + 44.0, beside.y - 60.0).min(pos2(screen.right() - 330.0, screen.bottom() - 460.0)).max(screen.min + vec2(8.0, 8.0));
+            // In two columns in a short window, as in the inventory, see card_width()
+            let width = Self::card_width(ctx, item) + 10.0;
+            let tall = if width > 300.0 { 330.0 } else { 460.0 };
+            let at = pos2(center.x + 44.0, beside.y - 60.0).min(pos2(screen.right() - width - 40.0, screen.bottom() - tall)).max(screen.min + vec2(8.0, 8.0));
             egui::Area::new(egui::Id::new("item card")).fixed_pos(at).interactable(false).order(egui::Order::Foreground).show(ctx, |ui| {
                 self.card_frame(item).show(ui, |ui| {
-                    ui.set_width(290.0);
+                    ui.set_width(width);
                     self.item_card(ui, item, 1);
                     ui.add_space(4.0);
                     let e = crate::bindings::key(crate::bindings::Action::Interact);
@@ -7933,7 +7941,7 @@ impl Game {
                 }
                 // No card while something's being dragged about, it'd only get in the way
                 let card = |ui: &mut egui::Ui| {
-                    ui.set_width(280.0);
+                    ui.set_width(Self::card_width(ui.ctx(), item));
                     self.item_card(ui, item, count);
                     if selling && item != Item::Bucket {
                         ui.label(RichText::new(format!("Click to sell one for {} gold", self.sell_price(item))).strong().color(GOLD));
@@ -8231,6 +8239,37 @@ impl Game {
     /// weapon in hand's if it's another of the same kind, its special, effects and synergies, and
     /// what it's worth
     fn weapon_card(&self, ui: &mut egui::Ui, w: usize) {
+        // Where there's room across for two columns, as card_width() gives it in a short window,
+        // what it does goes beside what it is rather than under it
+        let width = ui.available_width();
+        if width >= 2.0 * CARD_WIDTH + CARD_GAP - 1.0 {
+            let column = (width - CARD_GAP) * 0.5;
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    self.weapon_card_head(ui, w);
+                });
+                ui.add_space(CARD_GAP - ui.spacing().item_spacing.x * 2.0);
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    self.weapon_card_tail(ui, w);
+                });
+            });
+        } else {
+            self.weapon_card_head(ui, w);
+            self.weapon_card_tail(ui, w);
+        }
+    }
+
+    /// How wide `item`'s card is where it pops up, in points: a weapon's in two columns side by side
+    /// in a window too short for it in one, where it ran off the bottom, as at 1280×600 and 1366×768
+    fn card_width(ctx: &egui::Context, item: Item) -> f32 {
+        if matches!(item, Item::Weapon(_)) && ctx.screen_rect().height() < CARD_TALL { 2.0 * CARD_WIDTH + CARD_GAP } else { CARD_WIDTH }
+    }
+
+    /// What weapon `w` is, as its card shows it: its name, rarity, level, sockets and make, and its
+    /// stats, beside what's in hand
+    fn weapon_card_head(&self, ui: &mut egui::Ui, w: usize) {
         let library = &self.library;
         let weapon = &self.weapons[w];
         let rarity = &library.rarities[weapon.grade];
@@ -8357,6 +8396,16 @@ impl Game {
                 ui.end_row();
             }
         });
+    }
+
+    /// What weapon `w` does, as its card shows it under its stats, see weapon_card_head(): its
+    /// special attack and power, its effects, how it's used and what it's worth
+    fn weapon_card_tail(&self, ui: &mut egui::Ui, w: usize) {
+        let library = &self.library;
+        let weapon = &self.weapons[w];
+        let rarity = &library.rarities[weapon.grade];
+        let profile = &weapon.profile;
+        let other = self.held().filter(|&(i, held)| i != w && held.kind() == weapon.kind() && held.shot() == weapon.shot()).map(|(_, held)| held);
         if let Some((special, part)) = &profile.special {
             ui.add_space(4.0);
             ui.label(RichText::new(format!("R — {}", special.name())).color(color(rarity.color)).strong());
