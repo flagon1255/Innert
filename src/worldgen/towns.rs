@@ -27,6 +27,11 @@ const DOME: f32 = 0.72;
 const WAYS: [[f32; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
 /// The light lanterns give
 const LANTERN_LIGHT: [f32; 3] = [1.0, 0.71, 0.36];
+/// And those up on posts along the streets, round the square and by the wells, twice as bright,
+/// to light the ground round them the way the roads' lamps leading into town do (see
+/// IRON_LAMP_LIGHT in roads.rs), but less, as they stand closer together. Those hung on walls,
+/// stalls and in houses are close to what they light, and as they were.
+const POST_LANTERN_LIGHT: [f32; 3] = [2.0, 1.42, 0.72];
 
 /// How far a cavern's flat floor goes out, next to the widest of the hollow cut for it
 fn floor_width() -> f32 {
@@ -1279,12 +1284,17 @@ impl Terrain {
         s.push(clear([tip[0] - 0.015, tip[1] - 0.015, top - 0.2], [tip[0] + 0.015, tip[1] + 0.015, top - 0.12], DARK_STEEL));
         s.push(clear([x - 0.08, y - 0.08, z - 0.4], [x + 0.08, y + 0.08, top], BARK_DARK));
         s.push(clear([x - 0.16, y - 0.16, z - 0.3], [x + 0.16, y + 0.16, z + 0.15], STONE));
-        self.lantern(s, features, [tip[0], tip[1], top - 0.47], 12.0);
+        self.lantern_of(s, features, [tip[0], tip[1], top - 0.47], 12.0, POST_LANTERN_LIGHT);
     }
 
     /// A lantern with its flame at `at`, in a bronze frame with iron bars at its corners, lighting
     /// up `reach` meters round
     fn lantern(&self, s: &mut Vec<Shape>, features: &mut Features, at: Vec3, reach: f32) {
+        self.lantern_of(s, features, at, reach, LANTERN_LIGHT);
+    }
+
+    /// The same, giving light of `color`
+    fn lantern_of(&self, s: &mut Vec<Shape>, features: &mut Features, at: Vec3, reach: f32, color: [f32; 3]) {
         let [x, y, z] = at;
         let clear = |lo: Vec3, hi: Vec3, material: u8| Shape::block(lo, hi, material, AIR).placed(Placement::Clear);
         s.push(clear([x - 0.06, y - 0.06, z + 0.19], [x + 0.06, y + 0.06, z + 0.27], BRONZE));
@@ -1296,7 +1306,7 @@ impl Terrain {
         s.push(clear([x - 0.13, y - 0.13, z - 0.18], [x + 0.13, y + 0.13, z - 0.12], BRONZE));
         // Just under it, so the lantern itself doesn't stand in the way of its light
         if self.inside(x, y) {
-            features.lights.push(Light { position: [x, y, z - 0.35], color: LANTERN_LIGHT, reach });
+            features.lights.push(Light { position: [x, y, z - 0.35], color, reach });
         }
     }
 
@@ -1486,6 +1496,21 @@ fn crate_box(s: &mut Vec<Shape>, at: Vec3, half: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lanterns up on posts in town give the same warm flickering light as those on the walls,
+    /// twice as much: the ground under them not so bright as the road under the lamps on the roads
+    /// into town, as they stand closer together, but not far off
+    #[test]
+    fn street_lanterns_light_the_street() {
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for i in 0..3 {
+            assert!((POST_LANTERN_LIGHT[i] - 2.0 * LANTERN_LIGHT[i]).abs() < 1e-6);
+        }
+        // From 2.3 m up on the post, and from the road lamps' heights, see roads.rs
+        let under = |c: [f32; 3], up: f32| luma(c) / (0.3 + up * up);
+        let post = under(POST_LANTERN_LIGHT, 2.3);
+        assert!(post > 0.25 * under(crate::worldgen::OIL_LAMP_LIGHT, 1.8) && post < under(crate::worldgen::IRON_LAMP_LIGHT, 2.7), "{post}");
+    }
 
     /// Towns turn up out on the land and down in caverns, their houses clear of each other and of
     /// the streets, and the caverns' houses under their roofs
