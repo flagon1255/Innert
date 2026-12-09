@@ -3172,6 +3172,9 @@ vec3 openSeaBelow(vec3 dir) {
     return seabed * transmittance + waterScatter() * (1 - transmittance);
 }
 
+// The faint glow of the night sky lying over water, see shadeWater()
+const vec3 NIGHT_WATER = vec3(0.014, 0.022, 0.042);
+
 // Every kind of water is shaded here, so the shader holds only one copy of the rays it takes.
 // Clear water: a reflection on top of the refracted view of whatever is under it, or with
 // `open_sea`, the sea outside the world over its sandy bottom. Where `foam` is more than a little,
@@ -3229,6 +3232,12 @@ vec3 shadeWater(vec3 dir, vec3 pos, vec3 normal, bool open_sea, Hit voxel, float
     }
 
     vec3 color = mix(refraction, reflection, fresnel);
+    // By night the water's own faint sheen: the starlit sky's glow lying over it, more at a low
+    // angle and on the ripples that catch it, so a lake still shows on a dark night and not only
+    // where the moon's mirrored in it. The moonlight itself is the moon's, see src\daynight.rs.
+    float dark = 1 - daylight();
+    if (dark > 0)
+    color += NIGHT_WATER * dark * (0.5 + 0.5 * fresnel) * (0.7 + 0.3 * clamp(mirrored.z * 2.0, 0, 1));
     if (white) {
         float flow = foamFlow(voxel);
         // Darker streaks in falling water are where it's less churned up, so they're bluer
